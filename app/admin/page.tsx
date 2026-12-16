@@ -69,7 +69,12 @@ export default function AdminPage() {
   const [newAdminPassword, setNewAdminPassword] = useState("");
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [dataBusy, setDataBusy] = useState(false);
+  const [authCheckError, setAuthCheckError] = useState("");
 
+  // Semua hooks WAJIB di atas return awal mana pun. useEffect yang
+  // diletakkan setelah `if (!state) return ...` membuat jumlah hooks
+  // berubah antar-render dan React melempar client-side exception
+  // (layar "Application error") begitu state terisi.
   useEffect(() => {
     void (async () => {
       try {
@@ -77,21 +82,66 @@ export default function AdminPage() {
         setHasAdmin(exists);
         setAdminUser(me);
         setAuthMode(exists ? "login" : "create");
+        setAuthCheckError("");
       } catch (error) {
+        // SQL admin belum dijalankan / Supabase error: jangan crash,
+        // tetap tampilkan form dengan pesan arahan yang jelas.
         setHasAdmin(false);
         setAdminUser("");
-        setStatus(error instanceof Error ? error.message : "Gagal memeriksa akun admin.");
+        setAuthMode("create");
+        setAuthCheckError(
+          error instanceof Error
+            ? error.message
+            : "Gagal memeriksa akun admin. Jalankan ulang supabase/schema.sql di Supabase SQL Editor, lalu muat ulang halaman ini.",
+        );
       }
     })();
-    void fetchSettings().then(setSettings);
-    const loaded = loadAiAccounts();
-    setState(loaded);
-    const active = activeAiAccount(loaded);
-    setEditingId(active.id);
-    setDraft(active);
-    const match = AI_PRESETS.find((preset) => preset.baseUrl && preset.baseUrl === active.baseUrl);
-    setPresetId(match ? match.id : "custom");
+    void fetchSettings()
+      .then(setSettings)
+      .catch(() => setSettings(DEFAULT_SETTINGS));
+    try {
+      const loaded = loadAiAccounts();
+      setState(loaded);
+      const active = activeAiAccount(loaded);
+      setEditingId(active.id);
+      setDraft(active);
+      const match = AI_PRESETS.find((preset) => preset.baseUrl && preset.baseUrl === active.baseUrl);
+      setPresetId(match ? match.id : "custom");
+    } catch {
+      // Data AI lama di localStorage rusak: mulai dari konfigurasi kosong.
+      const fresh = loadAiAccounts();
+      setState(fresh);
+      const active = activeAiAccount(fresh);
+      setEditingId(active.id);
+      setDraft(active);
+      setPresetId("custom");
+    }
   }, []);
+
+  useEffect(() => {
+    if (!adminUser) return;
+    let cancelled = false;
+    setDataBusy(true);
+    fetchAdminOverview()
+      .then((data) => {
+        if (!cancelled) setOverview(data);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setStatus(
+            error instanceof Error
+              ? error.message
+              : "Gagal memuat data. Pastikan supabase/schema.sql terbaru sudah dijalankan di Supabase SQL Editor.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDataBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [adminUser]);
 
   if (!state) {
     return (
@@ -228,11 +278,6 @@ export default function AdminPage() {
     }
   }
 
-  useEffect(() => {
-    if (adminUser) void loadOverview();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adminUser]);
-
   async function runDataAction(confirmText: string, action: () => Promise<string>) {
     if (!window.confirm(confirmText)) return;
     setDataBusy(true);
@@ -348,6 +393,11 @@ export default function AdminPage() {
             ← Ke chat room
           </Link>
         </header>
+        {authCheckError ? (
+          <div className="notice" role="alert">
+            {authCheckError} Setelah SQL dijalankan, muat ulang halaman ini.
+          </div>
+        ) : null}
         {status ? (
           <div className="notice" role="status">
             {status}

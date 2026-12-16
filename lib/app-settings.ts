@@ -102,8 +102,12 @@ export function loadLocalSettings(): AppSettings {
 
 export function saveLocalSettings(settings: AppSettings): AppSettings {
   const normalized = normalizeSettings(settings);
-  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
-  window.dispatchEvent(new StorageEvent("storage", { key: SETTINGS_STORAGE_KEY }));
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new StorageEvent("storage", { key: SETTINGS_STORAGE_KEY }));
+  } catch {
+    // localStorage penuh/diblokir: aturan tetap dipakai dari memori.
+  }
   return normalized;
 }
 
@@ -112,12 +116,19 @@ export async function fetchSettings(): Promise<AppSettings> {
   if (!isSupabaseConfigured()) return loadLocalSettings();
   const supabase = getSupabase();
   if (!supabase) return loadLocalSettings();
-  const { data, error } = await supabase
-    .from("cs_settings")
-    .select("value")
-    .eq("key", "global")
-    .maybeSingle();
-  if (error || !data) return loadLocalSettings();
+  let data: unknown = null;
+  try {
+    const result = await supabase
+      .from("cs_settings")
+      .select("value")
+      .eq("key", "global")
+      .maybeSingle();
+    if (result.error) return loadLocalSettings();
+    data = result.data;
+  } catch {
+    return loadLocalSettings();
+  }
+  if (!data) return loadLocalSettings();
   const settings = normalizeSettings((data as { value: unknown }).value);
   saveLocalSettings(settings);
   return settings;

@@ -137,11 +137,17 @@ function newAccountId() {
     : `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function makeAiAccount(partial?: Partial<AiAccount>): AiAccount {
+export function makeAiAccount(partial?: Partial<AiAccount> | null): AiAccount {
+  // Data localStorage lama bisa rusak/beda format (label bukan string,
+  // id bukan string, item null): jangan sampai melempar error.
+  const raw = partial && typeof partial === "object" ? partial : {};
   return {
-    id: partial?.id || newAccountId(),
-    label: partial?.label?.trim().slice(0, 60) || "Akun AI",
-    ...cleanConfig(partial),
+    id: typeof raw.id === "string" && raw.id ? raw.id : newAccountId(),
+    label:
+      typeof raw.label === "string" && raw.label.trim()
+        ? raw.label.trim().slice(0, 60)
+        : "Akun AI",
+    ...cleanConfig(raw),
   };
 }
 
@@ -210,23 +216,31 @@ export function saveAiAccounts(state: AiAccountsState): AiAccountsState {
     ? state.activeId
     : accounts[0]?.id || "";
   const cleaned: AiAccountsState = { accounts, activeId, usage: state.usage || {} };
-  localStorage.setItem(AI_ACCOUNTS_STORAGE_KEY, JSON.stringify(cleaned));
-  // Jaga format lama tetap sinkron dengan akun aktif untuk kompatibilitas.
-  const active = accounts.find((item) => item.id === activeId);
-  if (active) {
-    const { name, apiKey, baseUrl, model } = active;
-    localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify({ name, apiKey, baseUrl, model }));
+  try {
+    localStorage.setItem(AI_ACCOUNTS_STORAGE_KEY, JSON.stringify(cleaned));
+    // Jaga format lama tetap sinkron dengan akun aktif untuk kompatibilitas.
+    const active = accounts.find((item) => item.id === activeId);
+    if (active) {
+      const { name, apiKey, baseUrl, model } = active;
+      localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify({ name, apiKey, baseUrl, model }));
+    }
+    window.dispatchEvent(new StorageEvent("storage", { key: AI_ACCOUNTS_STORAGE_KEY }));
+    window.dispatchEvent(new StorageEvent("storage", { key: AI_CONFIG_STORAGE_KEY }));
+  } catch {
+    // localStorage penuh/diblokir browser: state di memori tetap dipakai.
   }
-  window.dispatchEvent(new StorageEvent("storage", { key: AI_ACCOUNTS_STORAGE_KEY }));
-  window.dispatchEvent(new StorageEvent("storage", { key: AI_CONFIG_STORAGE_KEY }));
   return cleaned;
 }
 
 export function clearAiAccounts() {
-  localStorage.removeItem(AI_ACCOUNTS_STORAGE_KEY);
-  localStorage.removeItem(AI_CONFIG_STORAGE_KEY);
-  window.dispatchEvent(new StorageEvent("storage", { key: AI_ACCOUNTS_STORAGE_KEY }));
-  window.dispatchEvent(new StorageEvent("storage", { key: AI_CONFIG_STORAGE_KEY }));
+  try {
+    localStorage.removeItem(AI_ACCOUNTS_STORAGE_KEY);
+    localStorage.removeItem(AI_CONFIG_STORAGE_KEY);
+    window.dispatchEvent(new StorageEvent("storage", { key: AI_ACCOUNTS_STORAGE_KEY }));
+    window.dispatchEvent(new StorageEvent("storage", { key: AI_CONFIG_STORAGE_KEY }));
+  } catch {
+    // abaikan, tidak boleh membuat halaman crash
+  }
 }
 
 export function activeAiAccount(state: AiAccountsState): AiAccount {

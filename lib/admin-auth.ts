@@ -262,8 +262,25 @@ async function adminRpc<T>(fn: string, args: Record<string, unknown> = {}): Prom
   return data as T;
 }
 
-export function fetchAdminOverview(): Promise<AdminOverview> {
-  return adminRpc<AdminOverview>("cs_admin_overview");
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  const raw = await adminRpc<Partial<AdminOverview>>("cs_admin_overview");
+  // Bentuk data dari SQL lama/beda versi tidak boleh membuat halaman
+  // admin crash saat render tabel.
+  const stats = (raw?.stats || {}) as Partial<AdminOverview["stats"]>;
+  const num = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return {
+    profiles: Array.isArray(raw?.profiles) ? raw.profiles : [],
+    rooms: Array.isArray(raw?.rooms) ? raw.rooms : [],
+    anonQueue: Array.isArray(raw?.anonQueue) ? raw.anonQueue : [],
+    stats: {
+      profile_count: num(stats.profile_count),
+      room_count: num(stats.room_count),
+      message_count: num(stats.message_count),
+      anon_message_count: num(stats.anon_message_count),
+      anon_room_count: num(stats.anon_room_count),
+    },
+  };
 }
 
 /** Hapus profil pengguna beserta pesan yang memakai username itu. */
