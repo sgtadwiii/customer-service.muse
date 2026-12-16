@@ -15,13 +15,33 @@ import {
   type AiAccount,
   type AiAccountsState,
 } from "@/lib/ai-config";
+import {
+  DEFAULT_SETTINGS,
+  fetchSettings,
+  normalizeSettings,
+  saveLocalSettings,
+  type AppSettings,
+} from "@/lib/app-settings";
+import {
+  adminExists,
+  createAdminAccount,
+  currentAdmin,
+  loginAdmin,
+  logoutAdmin,
+  saveSettingsRemote,
+} from "@/lib/admin-auth";
+import { isSupabaseConfigured } from "@/lib/supabase";
 
-// Halaman khusus admin: multi akun AI/provider, ganti akun aktif, dan
-// statistik pemakaian token per akun. Semua tersimpan di localStorage
-// browser admin ini. API key dan token TIDAK ditampilkan ke pengguna
-// room biasa; halaman ini satu-satunya tempat melihatnya.
-// Env server (AI_API_KEY di Vercel) tetap cadangan bila akun aktif
-// di browser ini tidak punya API key.
+// Halaman khusus admin, wajib login akun admin dulu.
+// Isinya: aturan web untuk semua pengguna (tersimpan di Supabase
+// cs_settings), multi akun AI/provider, ganti akun aktif, dan
+// statistik pemakaian token per akun. API key AI dan token tersimpan
+// di localStorage browser admin ini dan TIDAK ditampilkan ke pengguna
+// room biasa. Env server (AI_API_KEY di Vercel) tetap cadangan.
+//
+// Login admin bukan Supabase Auth: kata sandi ter-hash di cs_admins,
+// sesi token ter-hash 7 hari. Akun admin pertama bebas dibuat
+// (bootstrap), berikutnya hanya oleh admin yang sedang login.
 
 export default function AdminPage() {
   const [state, setState] = useState<AiAccountsState | null>(null);
@@ -31,8 +51,31 @@ export default function AdminPage() {
   const [showKey, setShowKey] = useState(false);
   const [status, setStatus] = useState("");
   const [testing, setTesting] = useState(false);
+  const [adminUser, setAdminUser] = useState<string | null>(null);
+  const [hasAdmin, setHasAdmin] = useState<boolean | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "create">("login");
+  const [authUsername, setAuthUsername] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [newAdminUsername, setNewAdminUsername] = useState("");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
 
   useEffect(() => {
+    void (async () => {
+      try {
+        const [exists, me] = await Promise.all([adminExists(), currentAdmin()]);
+        setHasAdmin(exists);
+        setAdminUser(me);
+        setAuthMode(exists ? "login" : "create");
+      } catch (error) {
+        setHasAdmin(false);
+        setAdminUser("");
+        setStatus(error instanceof Error ? error.message : "Gagal memeriksa akun admin.");
+      }
+    })();
+    void fetchSettings().then(setSettings);
     const loaded = loadAiAccounts();
     setState(loaded);
     const active = activeAiAccount(loaded);
@@ -142,6 +185,72 @@ export default function AdminPage() {
     setStatus("Semua akun AI, API key, dan statistik token sudah dihapus dari browser ini.");
   }
 
+  async function handleAuth(event: FormEvent) {
+    event.preventDefault();
+    setAuthBusy(true);
+    setStatus("");
+    try {
+      if (authMode === "create") {
+        await createAdminAccount(authUsername, authPassword);
+        const me = await loginAdmin(authUsername, authPassword);
+        setAdminUser(me);
+        setHasAdmin(true);
+        setStatus(`Akun admin @${me} dibuat dan kamu sudah login.`);
+      } else {
+        const me = await loginAdmin(authUsername, authPassword);
+        setAdminUser(me);
+        setStatus(`Login admin berhasil. Halo, @${me}.`);
+      }
+      setAuthPassword("");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Login admin gagal.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    await logoutAdmin();
+    setAdminUser("");
+    setAuthMode("login");
+    setStatus("Sudah keluar dari admin.");
+  }
+
+  async function handleSaveSettings(event: FormEvent) {
+    event.preventDefault();
+    setSettingsBusy(true);
+    try {
+      const normalized = normalizeSettings(settings);
+      await saveSettingsRemote(normalized);
+      saveLocalSettings(normalized);
+      setSettings(normalized);
+      setStatus(
+        isSupabaseConfigured()
+          ? "Aturan web tersimpan dan berlaku untuk semua pengguna."
+          : "Aturan tersimpan di browser ini (mode demo lokal).",
+      );
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal menyimpan aturan.");
+    } finally {
+      setSettingsBusy(false);
+    }
+  }
+
+  async function handleCreateAnotherAdmin(event: FormEvent) {
+    event.preventDefault();
+    setAuthBusy(true);
+    try {
+      const username = await createAdminAccount(newAdminUsername, newAdminPassword);
+      setNewAdminUsername("");
+      setNewAdminPassword("");
+      setStatus(`Akun admin @${username} dibuat. Dia bisa login dengan kata sandinya.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal membuat akun admin.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
   async function handleTest() {
     const accounts = state!.accounts.map((item) => (item.id === editingId ? draft : item));
     const saved = persist({ ...state!, accounts });
@@ -175,6 +284,102 @@ export default function AdminPage() {
   const activePreset = AI_PRESETS.find((preset) => preset.id === presetId);
   const editingUsage = state.usage[editingId] || emptyUsageStats();
 
+  // Gerbang login admin: aturan web dan pengaturan AI hanya tampil
+  // setelah login. Akun admin pertama dibuat dari form ini.
+  if (adminUser === null || hasAdmin === null) {
+    return (
+      <main className="app-shell room-shell">
+        <p className="hint">Memeriksa login admin...</p>
+      </main>
+    );
+  }
+  if (!adminUser) {
+    return (
+      <main className="app-shell room-shell">
+        <header className="topbar room-topbar">
+          <div className="brand">
+            <div>
+              <h1>{authMode === "create" ? "Buat akun admin" : "Login admin"}</h1>
+              <p>
+                {authMode === "create"
+                  ? "Akun admin pertama untuk mengatur aturan web dan AI."
+                  : "Masuk untuk mengatur aturan web dan AI."}
+              </p>
+            </div>
+          </div>
+          <Link className="room-back-link" href="/">
+            ← Ke chat room
+          </Link>
+        </header>
+        {status ? (
+          <div className="notice" role="status">
+            {status}
+          </div>
+        ) : null}
+        <section className="room-join card admin-wide">
+          <form onSubmit={handleAuth} className="room-join-form">
+            <label>
+              Username admin
+              <input
+                value={authUsername}
+                onChange={(event) => setAuthUsername(event.target.value)}
+                placeholder="mis. sgtadwii"
+                autoComplete="username"
+                maxLength={32}
+              />
+            </label>
+            <label>
+              Kata sandi admin
+              <input
+                type="password"
+                value={authPassword}
+                onChange={(event) => setAuthPassword(event.target.value)}
+                placeholder="Minimal 6 karakter"
+                autoComplete={authMode === "create" ? "new-password" : "current-password"}
+                maxLength={128}
+              />
+            </label>
+            <button type="submit" className="primary-btn room-join-btn" disabled={authBusy}>
+              {authBusy
+                ? "Memproses..."
+                : authMode === "create"
+                  ? "Buat akun admin & login"
+                  : "Login admin"}
+            </button>
+          </form>
+          <p className="hint">
+            Kata sandi disimpan ter-hash, tidak pernah mentah. Ini login admin sederhana,
+            bukan Supabase Auth: tidak ada reset kata sandi lewat email, jadi simpan kata
+            sandinya baik-baik.
+            {hasAdmin
+              ? " Akun admin baru hanya bisa dibuat admin yang sudah login."
+              : " Segera buat akun admin pertama agar orang lain tidak mengambilnya."}
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  const toggle = (
+    key: keyof AppSettings,
+    title: string,
+    hint: string,
+  ) => (
+    <label className="admin-toggle">
+      <input
+        type="checkbox"
+        checked={Boolean(settings[key])}
+        onChange={(event) =>
+          setSettings((prev) => ({ ...prev, [key]: event.target.checked }))
+        }
+      />
+      <span>
+        <strong>{title}</strong>
+        <small>{hint}</small>
+      </span>
+    </label>
+  );
+
   return (
     <main className="app-shell room-shell">
       <header className="topbar room-topbar">
@@ -186,8 +391,8 @@ export default function AdminPage() {
             </svg>
           </div>
           <div>
-            <h1>Admin AI Agent</h1>
-            <p>Multi akun AI, ganti akun aktif, dan lihat pemakaian token</p>
+            <h1>Admin Muse Chat</h1>
+            <p>Login sebagai @{adminUser} • aturan web, AI, dan token</p>
           </div>
         </div>
         <div className="room-head-actions">
@@ -195,6 +400,9 @@ export default function AdminPage() {
             Aktif: {active.label}
             {active.apiKey ? "" : " (API key kosong)"}
           </span>
+          <button type="button" className="ghost-btn" onClick={() => void handleLogout()}>
+            Keluar admin
+          </button>
           <Link className="room-back-link" href="/">
             ← Ke chat room
           </Link>
@@ -226,6 +434,100 @@ export default function AdminPage() {
           {status}
         </div>
       ) : null}
+
+      <section className="room-join card admin-wide">
+        <h2>Aturan web</h2>
+        <p className="hint">
+          Berlaku untuk semua pengguna
+          {isSupabaseConfigured() ? " dan tersimpan di Supabase." : " di browser ini (demo lokal)."}
+        </p>
+        <form onSubmit={handleSaveSettings} className="room-join-form">
+          <label>
+            Pesan terhapus setelah (jam)
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={settings.messageTtlHours}
+              onChange={(event) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  messageTtlHours: Number(event.target.value) || 12,
+                }))
+              }
+            />
+            <span className="hint">
+              Bawaan 12 jam. Contoh: 24 = 1 hari, 168 = 1 minggu. Pembersihan jalan saat
+              room dibuka pengguna.
+            </span>
+          </label>
+          <div className="admin-settings-grid">
+            {toggle("anonymousEnabled", "Chat anonymous dibuka", "Matikan untuk menutup pencarian pasangan anonymous.")}
+            {toggle("anonAllowDelete", "Hapus pesan di anonymous", "Pengguna bisa menghapus pesan sendiri untuk semua orang.")}
+            {toggle("anonAllowRecall", "Tarik pesan di anonymous", "Pengguna bisa menarik pesan sendiri, isinya diganti tanda ditarik.")}
+            {toggle(
+              "anonStayAfterPartnerLeaves",
+              "Pasangan keluar, chat tidak otomatis keluar",
+              "Pengguna bisa tetap membaca ulang chat dan mencari pasangan dari dalam room.",
+            )}
+            {toggle(
+              "anonHistoryForAccounts",
+              "Riwayat anonymous untuk akun login",
+              "Akun berprofil bisa membuka lagi chat anonymous lama. Tamu tanpa akun: keluar = hilang.",
+            )}
+            {toggle("photoSharingEnabled", "Kirim foto", "Izinkan berbagi foto di chat.")}
+            {toggle(
+              "photoViewOnceEnabled",
+              "Foto sekali lihat",
+              "Pilihan foto yang dihapus dari database setelah penerima membukanya.",
+            )}
+            {toggle("voiceEnabled", "Pesan suara", "Izinkan rekam dan kirim pesan suara.")}
+          </div>
+          <label>
+            Pengumuman di halaman awal (boleh kosong)
+            <input
+              value={settings.announcement}
+              onChange={(event) =>
+                setSettings((prev) => ({ ...prev, announcement: event.target.value }))
+              }
+              placeholder="mis. Selamat datang di Muse Chat"
+              maxLength={200}
+            />
+          </label>
+          <button type="submit" className="primary-btn room-join-btn" disabled={settingsBusy}>
+            {settingsBusy ? "Menyimpan aturan..." : "Simpan aturan web"}
+          </button>
+        </form>
+      </section>
+
+      <section className="room-join card admin-wide">
+        <h2>Buat akun admin lain</h2>
+        <form onSubmit={handleCreateAnotherAdmin} className="room-join-form">
+          <label>
+            Username admin baru
+            <input
+              value={newAdminUsername}
+              onChange={(event) => setNewAdminUsername(event.target.value)}
+              placeholder="mis. admin2"
+              maxLength={32}
+            />
+          </label>
+          <label>
+            Kata sandi admin baru
+            <input
+              type="password"
+              value={newAdminPassword}
+              onChange={(event) => setNewAdminPassword(event.target.value)}
+              placeholder="Minimal 6 karakter"
+              autoComplete="new-password"
+              maxLength={128}
+            />
+          </label>
+          <button type="submit" className="primary-btn" disabled={authBusy}>
+            Buat akun admin
+          </button>
+        </form>
+      </section>
 
       <section className="room-join card admin-wide">
         <h2>Akun AI tersimpan ({state.accounts.length})</h2>

@@ -18,6 +18,15 @@ import {
   type AiAccount,
 } from "@/lib/ai-config";
 import {
+  DEFAULT_SETTINGS,
+  SETTINGS_STORAGE_KEY,
+  fetchSettings,
+  loadLocalSettings,
+  normalizeSettings,
+  ttlLabel,
+  type AppSettings,
+} from "@/lib/app-settings";
+import {
   COUNTRIES,
   cleanUsername,
   countryName,
@@ -41,14 +50,16 @@ import {
 // diverifikasi lewat fungsi server cs_verify_room_password. Ini penghalang
 // masuk lewat aplikasi, bukan enkripsi end-to-end.
 // Foto dibagikan sebagai JPEG terkompres di baris pesan (maks ~950 ribu
-// karakter data URL), sama seperti pesan suara, dan ikut hilang 12 jam.
-// Pesan >12 jam dibersihkan klien saat room dibuka; tombol Backup
-// mengunduh riwayat. Pembersihan server butuh pg_cron (lihat schema.sql).
+// karakter data URL), sama seperti pesan suara. Foto bisa sekali lihat:
+// setelah penerima membukanya, data foto dihapus dari baris pesan.
+// Lama pesan disimpan diatur admin (bawaan 12 jam) lewat /admin;
+// pembersihan dilakukan klien saat room dibuka, tombol Backup mengunduh
+// riwayat. Pembersihan server butuh pg_cron (lihat schema.sql).
 //
 // AI tetap bisa dipanggil diam-diam dengan "@ai ..." tanpa ditampilkan di
 // UI publik. Pengaturan AI ada di /admin (dibuka langsung lewat URL).
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
-const MESSAGE_TTL_MS = 12 * 60 * 60 * 1000;
+const DEFAULT_MESSAGE_TTL_MS = DEFAULT_SETTINGS.messageTtlHours * 60 * 60 * 1000;
 const MAX_VOICE_SECONDS = 60;
 const MAX_VOICE_DATA_LENGTH = 950_000;
 const MAX_IMAGE_DATA_LENGTH = 950_000;
@@ -70,6 +81,9 @@ type RoomMessage = {
   audio_data?: string | null;
   image_data?: string | null;
   audio_duration?: number;
+  view_once?: boolean;
+  viewed_at?: string | null;
+  recalled?: boolean;
   reactions?: Record<string, string[]>;
   read_by?: ReadMark[];
   created_at: string;
@@ -146,19 +160,41 @@ function dayLabel(iso: string) {
   return date.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long" });
 }
 
-function isExpired(message: RoomMessage) {
-  return Date.now() - new Date(message.created_at).getTime() > MESSAGE_TTL_MS;
+function isExpired(message: RoomMessage, ttlMs: number = DEFAULT_MESSAGE_TTL_MS) {
+  return Date.now() - new Date(message.created_at).getTime() > ttlMs;
+}
+
+type AnonHistoryEntry = {
+  code: string;
+  partnerCountry: string;
+  at: number;
+  preview: string;
+};
+
+function anonHistoryKey(username: string) {
+  return `muse-anon-history-${username}`;
+}
+
+function loadAnonHistory(username: string): AnonHistoryEntry[] {
+  if (!username) return [];
+  try {
+    const raw = localStorage.getItem(anonHistoryKey(username));
+    const parsed = raw ? (JSON.parse(raw) as AnonHistoryEntry[]) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+  } catch {
+    return [];
+  }
 }
 
 function demoStorageKey(roomCode: string) {
   return `cs-muse-room-demo-${roomCode}`;
 }
 
-function loadDemoMessages(roomCode: string): RoomMessage[] {
+function loadDemoMessages(roomCode: string, ttlMs: number = DEFAULT_MESSAGE_TTL_MS): RoomMessage[] {
   try {
     const raw = localStorage.getItem(demoStorageKey(roomCode));
     const parsed = raw ? (JSON.parse(raw) as RoomMessage[]) : [];
-    const fresh = parsed.filter((message) => !isExpired(message));
+    const fresh = parsed.filter((message) => !isExpired(message, ttlMs));
     if (fresh.length !== parsed.length) {
       localStorage.setItem(demoStorageKey(roomCode), JSON.stringify(fresh));
     }
@@ -301,7 +337,20 @@ export default function RoomChat() {
   const [avatars, setAvatars] = useState<Record<string, string>>({});
   const [anonState, setAnonState] = useState<"idle" | "searching" | "matched">("idle");
   const [anonPartnerCountry, setAnonPartnerCountry] = useState("");
-  const [crossCountry, setCrossCountry] = useState(false);
+  // Pesan sistem di tengah chat anonymous (pasangan ditemukan + lintas
+  // negara). Hilang sendiri setelah percakapan lebih dari 4 pesan.
+  const [anonNotice, setAnonNotice] = useState<{ country: string; cross: boolean } | null>(null);
+  const [anonWaiting, setAnonWaiting] = useState(false);
+  const [anonHistoryMode, setAnonHistoryMode] = useState(false);
+  const [anonHistory, setAnonHistory] = useState<AnonHistoryEntry[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [pendingPhoto, setPendingPhoto] = useState<{
+    file: File;
+    senderName: string;
+    caption: string;
+    senderSession: string;
+    clearCaption: () => void;
+  } | null>(null);
   const [friendTag, setFriendTag] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -340,6 +389,9 @@ export default function RoomChat() {
   const hadPeerRef = useRef(false);
   const joinedAtRef = useRef(0);
   const peerOnlineRef = useRef(false);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
+  const ttlMs = settings.messageTtlHours * 60 * 60 * 1000;
 
   const roomLink = useMemo(() => {
     if (!joinedRoom || typeof window === "undefined" || roomKind !== "room") return "";
@@ -356,7 +408,7 @@ export default function RoomChat() {
   // bisa dikirim bila ada pengguna lain yang online di room yang sama.
   const peerOnline = !supabaseReady || othersOnline > 0;
   peerOnlineRef.current = peerOnline;
-  const canSend = Boolean(joinedRoom) && peerOnline && !peerLeftPopup;
+  const canSend = Boolean(joinedRoom) && peerOnline && !peerLeftPopup && !anonHistoryMode;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -379,7 +431,44 @@ export default function RoomChat() {
     setTheme(initialTheme);
     document.documentElement.dataset.theme = initialTheme;
     setRecentRooms(loadRecentRooms());
+    const localSettings = loadLocalSettings();
+    setSettings(localSettings);
+    settingsRef.current = localSettings;
+    setAnonHistory(loadAnonHistory(loaded.username));
+    void fetchSettings().then((fetched) => {
+      setSettings(fetched);
+      settingsRef.current = fetched;
+    });
   }, []);
+
+  // Aturan admin berubah: dengarkan realtime Supabase + tab lain.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SETTINGS_STORAGE_KEY) setSettings(loadLocalSettings());
+    };
+    window.addEventListener("storage", onStorage);
+    let channel: ReturnType<NonNullable<ReturnType<typeof getSupabase>>["channel"]> | null = null;
+    if (supabaseReady) {
+      const supabase = getSupabase();
+      if (supabase) {
+        channel = supabase
+          .channel("muse-settings")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "cs_settings", filter: "key=eq.global" },
+            (payload) => {
+              const value = (payload.new as { value?: unknown })?.value;
+              if (value) setSettings(normalizeSettings(value));
+            },
+          )
+          .subscribe();
+      }
+    }
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      if (channel) getSupabase()?.removeChannel(channel);
+    };
+  }, [supabaseReady]);
 
   useEffect(() => {
     const refresh = () => setAiAccount(activeAiAccount(loadAiAccounts()));
@@ -458,7 +547,7 @@ export default function RoomChat() {
   // keluar. Masuk room yang memang masih kosong tidak memunculkan popup,
   // tapi kotak ketik tetap terkunci sampai ada yang online.
   useEffect(() => {
-    if (!supabaseReady || !joinedRoom || !presenceReady) return;
+    if (!supabaseReady || !joinedRoom || !presenceReady || anonHistoryMode) return;
     if (othersOnline > 0) {
       hadPeerRef.current = true;
       setPeerLeftPopup(false);
@@ -473,7 +562,7 @@ export default function RoomChat() {
     if (!hadPeerRef.current && !anonymous) return;
     const timer = setTimeout(() => setPeerLeftPopup(true), waitMs);
     return () => clearTimeout(timer);
-  }, [supabaseReady, joinedRoom, presenceReady, othersOnline, anonymous, peerLeftPopup]);
+  }, [supabaseReady, joinedRoom, presenceReady, othersOnline, anonymous, peerLeftPopup, anonHistoryMode]);
 
   useEffect(() => {
     for (const el of Object.values(scrollRefs.current)) {
@@ -482,7 +571,7 @@ export default function RoomChat() {
   }, [messages, joinedRoom, aiTyping, typingNames]);
 
   const appendMessage = useCallback((message: RoomMessage) => {
-    if (isExpired(message)) return;
+    if (isExpired(message, settingsRef.current.messageTtlHours * 60 * 60 * 1000)) return;
     setMessages((prev) => {
       const existing = prev.findIndex((item) => item.id === message.id);
       if (existing >= 0) {
@@ -545,6 +634,7 @@ export default function RoomChat() {
         setStatus(`Profil @${username} tersimpan di browser ini.`);
       }
       const saved = saveProfile(next);
+      setAnonHistory(loadAnonHistory(saved.username));
       setProfile(saved);
       setProfileDraft(saved);
       setAccountName(saved.displayName);
@@ -665,8 +755,8 @@ export default function RoomChat() {
           }
           if (!ok) throw new Error("Kata sandi room salah.");
         }
-        // Pembersihan 12 jam dari sisi klien untuk room ini.
-        const cutoff = new Date(Date.now() - MESSAGE_TTL_MS).toISOString();
+        // Pembersihan pesan kedaluwarsa (aturan admin) dari sisi klien.
+        const cutoff = new Date(Date.now() - settingsRef.current.messageTtlHours * 60 * 60 * 1000).toISOString();
         void supabase
           .from("cs_room_messages")
           .delete()
@@ -676,7 +766,7 @@ export default function RoomChat() {
       } else if (kind === "room") {
         // Demo lokal: kunci disimpan sebagai hash+salt di browser ini.
         const existingLock = loadDemoLock(code);
-        const knownRoom = loadDemoMessages(code).length > 0 || Boolean(existingLock);
+        const knownRoom = loadDemoMessages(code, settingsRef.current.messageTtlHours * 60 * 60 * 1000).length > 0 || Boolean(existingLock);
         if (existingLock) {
           locked = true;
           if (!password) {
@@ -700,11 +790,13 @@ export default function RoomChat() {
       setMenuOpen(false);
       setOnlineOpen(false);
       setLockPanelOpen(false);
-      setMessages(supabaseReady ? [] : loadDemoMessages(code));
+      setMessages(supabaseReady ? [] : loadDemoMessages(code, settingsRef.current.messageTtlHours * 60 * 60 * 1000));
       setOnline([]);
       setTypingNames([]);
       setPresenceReady(false);
       setPeerLeftPopup(false);
+      setAnonHistoryMode(false);
+      if (kind !== "anon") setAnonNotice(null);
       hadPeerRef.current = false;
       joinedAtRef.current = Date.now();
       if (kind === "room") {
@@ -852,7 +944,9 @@ export default function RoomChat() {
   function leaveRoom() {
     void stopAnonSearch();
     setAnonState("idle");
-    setCrossCountry(false);
+    setAnonNotice(null);
+    setAnonWaiting(false);
+    setAnonHistoryMode(false);
     setJoinedRoom("");
     setHomePanel("");
     setJoinedName("");
@@ -871,22 +965,48 @@ export default function RoomChat() {
   }
 
   // --- Chat anonymous acak ---
+  const saveAnonHistory = useCallback(
+    (code: string, partnerCountry: string) => {
+      // Riwayat anonymous hanya untuk akun yang sudah membuat profil
+      // dan bila diizinkan admin. Tamu: keluar = chat hilang.
+      if (!profile.username || !settingsRef.current.anonHistoryForAccounts) return;
+      const next = [
+        { code, partnerCountry, at: Date.now(), preview: "" },
+        ...loadAnonHistory(profile.username).filter((entry) => entry.code !== code),
+      ].slice(0, 10);
+      localStorage.setItem(anonHistoryKey(profile.username), JSON.stringify(next));
+      setAnonHistory(next);
+    },
+    [profile.username],
+  );
+
   const startAnonymous = useCallback(async () => {
     setStatus("");
-    setCrossCountry(false);
+    setAnonNotice(null);
+    setAnonHistoryMode(false);
+    if (!settingsRef.current.anonymousEnabled) {
+      setStatus("Chat anonymous sedang ditutup admin.");
+      return;
+    }
     const myCountry = profile.countryCode || "XX";
     if (!supabaseReady) {
       // Demo lokal: dua panel sebagai dua orang asing, tanpa foto profil.
       const code = `ANON-DEMO-${makeRoomCode()}`;
       await joinSpecificRoom(code, "anon", "Chat Anonymous (demo lokal)", "Orang Asing 1");
       setAnonState("matched");
+      setAnonWaiting(false);
       setAnonPartnerCountry(myCountry);
-setStatus("2 online • dua panel jadi dua orang asing.");
+      setAnonNotice({ country: myCountry, cross: false });
+      saveAnonHistory(code, myCountry);
       return;
     }
     const supabase = getSupabase();
     if (!supabase) return;
     setAnonState("searching");
+    setAnonWaiting(true);
+    setJoinedRoom("");
+    setMessages([]);
+    setPeerLeftPopup(false);
     const session = anonSessionRef.current;
     // Bersihkan antrean basi (lebih dari 2 menit tidak diperbarui).
     void supabase
@@ -937,10 +1057,14 @@ setStatus("2 online • dua panel jadi dua orang asing.");
       );
       lastPartnerRef.current = partner.session_id;
       setAnonPartnerCountry(partner.country_code);
-      setCrossCountry(partner.country_code !== myCountry);
       setAnonState("matched");
+      setAnonWaiting(false);
       await joinSpecificRoom(code, "anon", "Chat Anonymous", "Orang Asing");
-setStatus(`Pasangan ditemukan • online ${flagEmoji(partner.country_code)} ${countryName(partner.country_code)}`);
+      setAnonNotice({
+        country: partner.country_code,
+        cross: partner.country_code !== myCountry,
+      });
+      saveAnonHistory(code, partner.country_code);
       return true;
     };
 
@@ -960,12 +1084,10 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(partner.country_code)} ${co
       );
       if (error) {
         setAnonState("idle");
-        setStatus(
-          "Gagal mencari pasangan. Coba lagi.",
-        );
+        setAnonWaiting(false);
+        setStatus("Gagal mencari pasangan. Coba lagi.");
         return;
       }
-      setStatus("Mencari pasangan...");
       if (anonPollRef.current) clearInterval(anonPollRef.current);
       anonPollRef.current = setInterval(async () => {
         // Segarkan heartbeat + cek apakah sudah dipasangkan orang lain.
@@ -980,10 +1102,14 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(partner.country_code)} ${co
           anonPollRef.current = null;
           lastPartnerRef.current = mine.partner_session || "";
           setAnonPartnerCountry(mine.partner_country || "XX");
-          setCrossCountry((mine.partner_country || "XX") !== myCountry);
           setAnonState("matched");
+          setAnonWaiting(false);
           await joinSpecificRoom(mine.room_code, "anon", "Chat Anonymous", "Orang Asing");
-setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX")} ${countryName(mine.partner_country || "XX")}`);
+          setAnonNotice({
+            country: mine.partner_country || "XX",
+            cross: (mine.partner_country || "XX") !== myCountry,
+          });
+          saveAnonHistory(mine.room_code, mine.partner_country || "XX");
           return;
         }
         await supabase
@@ -994,9 +1120,10 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
       }, 2500);
     } catch (error) {
       setAnonState("idle");
+      setAnonWaiting(false);
       setStatus(error instanceof Error ? error.message : "Gagal mencari pasangan anonymous.");
     }
-  }, [joinSpecificRoom, profile.countryCode, profile.username, supabaseReady]);
+  }, [joinSpecificRoom, profile.countryCode, profile.username, saveAnonHistory, supabaseReady]);
 
   async function skipAnonymous() {
     await stopAnonSearch();
@@ -1005,8 +1132,27 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
     hadPeerRef.current = false;
     setJoinedRoom("");
     setMessages([]);
-    setCrossCountry(false);
+    setAnonNotice(null);
     void startAnonymous();
+  }
+
+  // Buka lagi riwayat anonymous (akun login): hanya baca + scroll,
+  // selama pesannya belum kedaluwarsa menurut aturan admin.
+  async function openAnonHistory(entry: AnonHistoryEntry) {
+    setBusy(true);
+    try {
+      await stopAnonSearch();
+      setAnonState("matched");
+      setAnonPartnerCountry(entry.partnerCountry);
+      await joinSpecificRoom(entry.code, "anon", "Chat Anonymous", "Orang Asing");
+      setAnonHistoryMode(true);
+      setAnonNotice(null);
+      setStatus("Riwayat anonymous. Hanya bisa dibaca.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal membuka riwayat.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function stopAnonymous() {
@@ -1074,12 +1220,12 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
 
     async function loadHistory() {
       const columns =
-        "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, reactions, read_by, created_at";
+        "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, created_at";
       let { data, error } = await supabase!
         .from("cs_room_messages")
         .select(columns)
         .eq("room_code", joinedRoom)
-        .gte("created_at", new Date(Date.now() - MESSAGE_TTL_MS).toISOString())
+        .gte("created_at", new Date(Date.now() - settingsRef.current.messageTtlHours * 60 * 60 * 1000).toISOString())
         .order("created_at", { ascending: true })
         .limit(200);
       if (error) {
@@ -1090,7 +1236,7 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
             "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, image_data, reactions, read_by, created_at",
           )
           .eq("room_code", joinedRoom)
-          .gte("created_at", new Date(Date.now() - MESSAGE_TTL_MS).toISOString())
+          .gte("created_at", new Date(Date.now() - settingsRef.current.messageTtlHours * 60 * 60 * 1000).toISOString())
           .order("created_at", { ascending: true })
           .limit(200);
         data = legacy.data as typeof data;
@@ -1103,7 +1249,7 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
         );
         return;
       }
-      setMessages(((data || []) as RoomMessage[]).filter((message) => !isExpired(message)));
+      setMessages(((data || []) as RoomMessage[]).filter((message) => !isExpired(message, settingsRef.current.messageTtlHours * 60 * 60 * 1000)));
     }
 
     loadHistory();
@@ -1194,15 +1340,15 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
   // Mode demo: sinkron antar-tab.
   useEffect(() => {
     if (supabaseReady || !joinedRoom) return;
-    setMessages(loadDemoMessages(joinedRoom));
+    setMessages(loadDemoMessages(joinedRoom, settingsRef.current.messageTtlHours * 60 * 60 * 1000));
     const onStorage = (event: StorageEvent) => {
-      if (event.key === demoStorageKey(joinedRoom)) setMessages(loadDemoMessages(joinedRoom));
+      if (event.key === demoStorageKey(joinedRoom)) setMessages(loadDemoMessages(joinedRoom, settingsRef.current.messageTtlHours * 60 * 60 * 1000));
     };
     window.addEventListener("storage", onStorage);
     let channel: BroadcastChannel | null = null;
     if ("BroadcastChannel" in window) {
       channel = new BroadcastChannel(`cs-muse-room-${joinedRoom}`);
-      channel.onmessage = () => setMessages(loadDemoMessages(joinedRoom));
+      channel.onmessage = () => setMessages(loadDemoMessages(joinedRoom, settingsRef.current.messageTtlHours * 60 * 60 * 1000));
     }
     return () => {
       window.removeEventListener("storage", onStorage);
@@ -1227,7 +1373,7 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
           );
         }
       } else if (joinedRoom) {
-        const all = loadDemoMessages(joinedRoom).map((item) =>
+        const all = loadDemoMessages(joinedRoom, settingsRef.current.messageTtlHours * 60 * 60 * 1000).map((item) =>
           item.id === message.id ? next : item,
         );
         storeDemoMessages(joinedRoom, all);
@@ -1309,12 +1455,13 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
           audio_data: extra?.audio_data || null,
           audio_duration: extra?.audio_duration || 0,
           image_data: extra?.image_data || null,
+          view_once: Boolean(extra?.view_once),
         };
         let { data, error } = await supabase
           .from("cs_room_messages")
           .insert({ ...base, sender_session: senderSession })
           .select(
-            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, reactions, read_by, created_at",
+            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, created_at",
           )
           .single();
         if (error) {
@@ -1349,11 +1496,14 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
         audio_data: extra?.audio_data || null,
         audio_duration: extra?.audio_duration || 0,
         image_data: extra?.image_data || null,
+        view_once: Boolean(extra?.view_once),
+        viewed_at: null,
+        recalled: false,
         reactions: {},
         read_by: [],
         created_at: new Date().toISOString(),
       };
-      const all = [...loadDemoMessages(joinedRoom), message];
+      const all = [...loadDemoMessages(joinedRoom, settingsRef.current.messageTtlHours * 60 * 60 * 1000), message];
       storeDemoMessages(joinedRoom, all);
       setMessages(all);
       return message;
@@ -1538,16 +1688,31 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
     }
   }
 
-  async function sendPhoto(file: File | null, senderName: string, caption: string, senderSession = "") {
+  async function sendPhoto(
+    file: File | null,
+    senderName: string,
+    caption: string,
+    senderSession = "",
+    viewOnce = false,
+  ) {
     if (!file || !joinedRoom) return;
+    if (!settingsRef.current.photoSharingEnabled) {
+      setStatus("Kirim foto sedang ditutup admin.");
+      return;
+    }
     setBusy(true);
     try {
       const imageData = await compressPhotoFile(file);
-      await postMessage(senderName, caption.trim() || "📷 Foto", {
-        sender_session: senderSession || undefined,
-        kind: "photo",
-        image_data: imageData,
-      });
+      await postMessage(
+        senderName,
+        caption.trim() || (viewOnce ? "📷 Foto sekali lihat" : "📷 Foto"),
+        {
+          sender_session: senderSession || undefined,
+          kind: "photo",
+          image_data: imageData,
+          view_once: viewOnce && settingsRef.current.photoViewOnceEnabled,
+        },
+      );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Foto gagal terkirim.");
     } finally {
@@ -1564,6 +1729,49 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
     if (reactions[emoji].length === 0) delete reactions[emoji];
     setReactionFor("");
     void updateMessage(message, { reactions });
+  }
+
+  // Hapus pesan sendiri (anonymous, bila diizinkan admin): baris pesan
+  // dihapus untuk semua orang di room itu.
+  async function deleteMessage(message: RoomMessage) {
+    if (!window.confirm("Hapus pesan ini untuk semua orang?")) return;
+    setMessages((prev) => prev.filter((item) => item.id !== message.id));
+    if (supabaseReady) {
+      const supabase = getSupabase();
+      const { error } = supabase
+        ? await supabase.from("cs_room_messages").delete().eq("id", message.id)
+        : { error: new Error("offline") };
+      if (error) setStatus("Gagal menghapus pesan. Coba lagi.");
+    } else if (joinedRoom) {
+      const all = loadDemoMessages(joinedRoom, ttlMs).filter((item) => item.id !== message.id);
+      storeDemoMessages(joinedRoom, all);
+      setMessages(all);
+    }
+  }
+
+  // Tarik pesan sendiri: isi diganti tanda ditarik, foto/suara dihapus.
+  async function recallMessage(message: RoomMessage) {
+    if (!window.confirm("Tarik pesan ini? Isinya diganti tanda pesan ditarik.")) return;
+    await updateMessage(message, {
+      body: "Pesan ini ditarik",
+      kind: "text",
+      image_data: null,
+      audio_data: null,
+      recalled: true,
+    });
+  }
+
+  // Buka foto sekali lihat: tampilkan, lalu hapus data fotonya dari
+  // database agar hemat penyimpanan. Batas jujur: penerima tetap bisa
+  // tangkapan layar saat foto tampil.
+  async function openViewOnce(message: RoomMessage) {
+    if (!message.image_data) return;
+    setLightbox(message.image_data);
+    await updateMessage(message, {
+      image_data: null,
+      viewed_at: new Date().toISOString(),
+      body: "📷 Foto sekali lihat (sudah dilihat)",
+    });
   }
 
   function backupChat() {
@@ -1672,6 +1880,25 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
           scrollRefs.current[scrollKey] = el;
         }}
       >
+        {anonymous && anonNotice && messages.length <= 4 ? (
+          <>
+            <div className="tg-system-notice" role="status">
+              <span>
+                Pasangan ditemukan • online {flagEmoji(anonNotice.country)}{" "}
+                {countryName(anonNotice.country)}
+              </span>
+            </div>
+            {anonNotice.cross ? (
+              <div className="tg-system-notice cross" role="status">
+                <span>
+                  {flagEmoji(profile.countryCode)} Lintas negara!{" "}
+                  {countryName(profile.countryCode)} ↔ {countryName(anonNotice.country)}{" "}
+                  {flagEmoji(anonNotice.country)}
+                </span>
+              </div>
+            ) : null}
+          </>
+        ) : null}
         {messages.length === 0 ? (
           <div className="room-empty">
             <strong>Belum ada pesan</strong>
@@ -1717,7 +1944,29 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
                         ) : null}
                                               </strong>
                     ) : null}
-                    {message.kind === "photo" && message.image_data ? (
+                    {message.recalled ? (
+                      <p className="recalled-text">🚫 Pesan ini ditarik</p>
+                    ) : message.kind === "photo" && message.view_once ? (
+                      message.image_data && !mine ? (
+                        <button
+                          type="button"
+                          className="view-once-btn"
+                          onClick={() => void openViewOnce(message)}
+                        >
+                          👁 Foto sekali lihat
+                          <small>Ketuk untuk lihat. Setelah dibuka, foto dihapus.</small>
+                        </button>
+                      ) : (
+                        <p className="view-once-done">
+                          👁 Foto sekali lihat{" "}
+                          {message.viewed_at
+                            ? `• sudah dilihat ${timeLabel(message.viewed_at)}`
+                            : mine
+                              ? "• belum dilihat"
+                              : "• sudah tidak tersedia"}
+                        </p>
+                      )
+                    ) : message.kind === "photo" && message.image_data ? (
                       <span className="photo-message">
                         <button
                           type="button"
@@ -1778,6 +2027,28 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
                       <small className="read-info" title={readTitle}>
                         Dibaca {dateTimeLabel(readers[readers.length - 1].at)}
                       </small>
+                    ) : null}
+                    {anonymous && mine && !message.recalled && settings.anonAllowRecall ? (
+                      <button
+                        type="button"
+                        className="msg-action-btn recall-btn"
+                        title="Tarik pesan"
+                        aria-label="Tarik pesan"
+                        onClick={() => void recallMessage(message)}
+                      >
+                        ↩
+                      </button>
+                    ) : null}
+                    {anonymous && mine && settings.anonAllowDelete ? (
+                      <button
+                        type="button"
+                        className="msg-action-btn delete-btn"
+                        title="Hapus pesan"
+                        aria-label="Hapus pesan"
+                        onClick={() => void deleteMessage(message)}
+                      >
+                        🗑
+                      </button>
                     ) : null}
                     <button
                       type="button"
@@ -1887,6 +2158,7 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
               maxLength={1000}
               enterKeyHint="send"
             />
+            {settings.photoSharingEnabled ? (
             <label
               className={disabled ? "wa-icon-btn disabled" : "wa-icon-btn"}
               aria-label="Kirim foto"
@@ -1901,13 +2173,32 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
                 onChange={(event) => {
                   const file = event.target.files?.[0] || null;
                   event.target.value = "";
-                  void sendPhoto(file, senderName, value, senderSession).then(() => onChange(""));
+                  if (!file) return;
+                  if (settings.photoViewOnceEnabled) {
+                    setPendingPhoto({
+                      file,
+                      senderName,
+                      caption: value,
+                      senderSession,
+                      clearCaption: () => onChange(""),
+                    });
+                  } else {
+                    void sendPhoto(file, senderName, value, senderSession).then(() =>
+                      onChange(""),
+                    );
+                  }
                 }}
               />
             </label>
+            ) : null}
           </div>
-          {hasText ? (
-            <button type="submit" className="wa-send-btn" aria-label="Kirim" disabled={disabled}>
+          {hasText || !settings.voiceEnabled ? (
+            <button
+              type="submit"
+              className="wa-send-btn"
+              aria-label="Kirim"
+              disabled={disabled || !hasText}
+            >
               ➤
             </button>
           ) : (
@@ -2178,17 +2469,42 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
         </div>
       ) : null}
 
-      {crossCountry && anonymous && joinedRoom ? (
-        <div className="cross-country-banner" role="status">
-          <span className="flag-wave">{flagEmoji(profile.countryCode)}</span>
-          <strong>
-            Lintas negara! {countryName(profile.countryCode)} ↔ {countryName(anonPartnerCountry)}
-          </strong>
-          <span className="flag-wave delay">{flagEmoji(anonPartnerCountry)}</span>
-        </div>
-      ) : null}
-
-      {!joinedRoom ? (
+      {!joinedRoom && anonWaiting ? (
+        <section className="wa-chat wa-anon-waiting">
+          <header className="wa-chat-head">
+            <button
+              type="button"
+              className="wa-head-btn"
+              aria-label="Kembali"
+              onClick={() => void stopAnonymous()}
+            >
+              ←
+            </button>
+            <span className="avatar room-avatar anon-avatar">?</span>
+            <div className="wa-chat-title">
+              <h2>Orang Asing</h2>
+              <p>mencari pasangan...</p>
+            </div>
+            {themeButton}
+          </header>
+          <div className="room-messages tg-messages">
+            <div className="tg-system-notice" role="status">
+              <span>
+                🔍 Mencari pasangan online...
+                {anonOnlineCount !== null ? ` 🟢 ${anonOnlineCount} online sekarang` : ""}
+              </span>
+            </div>
+            <div className="room-empty">
+              <strong>Menunggu pasangan</strong>
+              <p>Nama & foto disembunyikan. Tetap di halaman ini, pasangan muncul otomatis.</p>
+              <button type="button" className="ghost-btn" onClick={() => void stopAnonymous()}>
+                Batal mencari
+              </button>
+            </div>
+          </div>
+          {composer("", () => undefined, (event) => event.preventDefault(), "Orang Asing", "Menunggu pasangan...", "", true)}
+        </section>
+      ) : !joinedRoom ? (
         <div className="wa-home">
           <section className="wa-home-main">
             <header className="wa-appbar">
@@ -2213,8 +2529,11 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
 
             <p className="wa-intro">
               Aplikasi chat room, anonymous, dan chat pribadi. Pesan hilang
-              setelah 12 jam.
+              setelah {ttlLabel(settings.messageTtlHours)}.
             </p>
+            {settings.announcement ? (
+              <p className="wa-announcement">📢 {settings.announcement}</p>
+            ) : null}
 
             <nav className="wa-list" aria-label="Menu chat">
               {recentRooms.map((room) => (
@@ -2250,12 +2569,26 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
                 homeRow(
                   "🎭",
                   "Chat anonymous",
-                  anonOnlineCount !== null
-                    ? `🟢 ${anonOnlineCount} online sekarang • pasangan acak`
-                    : "Pasangan acak, tanpa nama & foto",
+                  !settings.anonymousEnabled
+                    ? "Sedang ditutup admin"
+                    : anonOnlineCount !== null
+                      ? `🟢 ${anonOnlineCount} online sekarang • pasangan acak`
+                      : "Pasangan acak, tanpa nama & foto",
                   () => void startAnonymous(),
                 )
               )}
+              {profile.username && settings.anonHistoryForAccounts
+                ? anonHistory.map((entry) => (
+                    <div key={entry.code}>
+                      {homeRow(
+                        "🎭",
+                        "Riwayat anonymous",
+                        `${flagEmoji(entry.partnerCountry)} ${countryName(entry.partnerCountry)} • ${new Date(entry.at).toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} • ketuk untuk baca lagi`,
+                        () => void openAnonHistory(entry),
+                      )}
+                    </div>
+                  ))
+                : null}
               {homeRow("✉️", "Chat pribadi", "Pakai @username teman", () =>
                 setHomePanel(homePanel === "dm" ? "" : "dm"),
                 homePanel === "dm",
@@ -2338,7 +2671,7 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
             ) : null}
 
             <footer className="wa-foot">
-              <p>🔒 Pesan hilang setelah 12 jam. Backup sebelum hilang.</p>
+              <p>🔒 Pesan hilang setelah {ttlLabel(settings.messageTtlHours)}. Backup sebelum hilang.</p>
               <p className="wa-credit">Developers: sgtadwii</p>
             </footer>
           </section>
@@ -2348,7 +2681,7 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
             <h2>Muse Chat</h2>
             <p>
               Aplikasi chat room, anonymous, dan chat pribadi. Pesan hilang
-              setelah 12 jam.
+              setelah {ttlLabel(settings.messageTtlHours)}.
             </p>
             <p>Pilih menu di samping untuk mulai.</p>
             <p className="wa-credit">Developers: sgtadwii</p>
@@ -2391,6 +2724,18 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
           </header>
           {lockPanel}
           {onlinePanel}
+          {anonymous && (anonHistoryMode || (presenceReady && othersOnline === 0)) ? (
+            <div className="anon-find-bar">
+              <span>
+                {anonHistoryMode
+                  ? "Riwayat anonymous, hanya bisa dibaca."
+                  : "Tidak ada pasangan online."}
+              </span>
+              <button type="button" className="primary-btn" onClick={() => void skipAnonymous()}>
+                🔍 Cari pasangan
+              </button>
+            </div>
+          ) : null}
           {renderMessages(joinedName, "supabase", anonSessionRef.current)}
           {composer(
             draft,
@@ -2399,8 +2744,10 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
             joinedName,
             canSend
               ? "Ketik pesan"
-              : anonymous
-                ? "Pasangan sudah keluar"
+              : anonHistoryMode
+                ? "Riwayat anonymous, hanya baca"
+                : anonymous
+                  ? "Pasangan sudah keluar"
                 : roomKind === "dm"
                   ? "Lawan sedang offline"
                   : "Menunggu yang lain online...",
@@ -2503,13 +2850,33 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
             </h2>
             <p>
               {anonymous
-                ? "Pasanganmu sudah keluar dari room, jadi chat tidak bisa dilanjutkan."
+                ? settings.anonStayAfterPartnerLeaves
+                  ? "Pasanganmu sudah keluar. Kamu bisa tetap di sini untuk membaca ulang chat, atau cari pasangan baru."
+                  : "Pasanganmu sudah keluar dari room, jadi chat tidak bisa dilanjutkan."
                 : "Tidak ada pengguna lain yang online, jadi pesan tidak bisa dikirim."}
             </p>
             <div className="wa-popup-actions">
               {anonymous ? (
                 <>
-                  <button type="button" className="primary-btn" onClick={() => void skipAnonymous()}>
+                  {settings.anonStayAfterPartnerLeaves ? (
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      onClick={() => {
+                        // Tetap di room untuk membaca ulang; find tersedia
+                        // di dalam room tanpa keluar halaman.
+                        hadPeerRef.current = false;
+                        setPeerLeftPopup(false);
+                      }}
+                    >
+                      Tetap baca chat
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={settings.anonStayAfterPartnerLeaves ? "ghost-btn" : "primary-btn"}
+                    onClick={() => void skipAnonymous()}
+                  >
                     Cari pasangan baru
                   </button>
                   <button type="button" className="ghost-btn" onClick={() => void stopAnonymous()}>
@@ -2535,6 +2902,58 @@ setStatus(`Pasangan ditemukan • online ${flagEmoji(mine.partner_country || "XX
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {pendingPhoto ? (
+        <div className="wa-popup-backdrop" role="alertdialog" aria-modal="true" aria-label="Pilih jenis foto">
+          <div className="wa-popup">
+            <div className="wa-popup-icon" aria-hidden="true">📷</div>
+            <h2>Kirim foto</h2>
+            <p>
+              Foto biasa tersimpan di chat. Foto sekali lihat dihapus dari
+              database setelah penerima membukanya, jadi lebih hemat.
+            </p>
+            <div className="wa-popup-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  const pending = pendingPhoto;
+                  setPendingPhoto(null);
+                  void sendPhoto(
+                    pending.file,
+                    pending.senderName,
+                    pending.caption,
+                    pending.senderSession,
+                    false,
+                  ).then(() => pending.clearCaption());
+                }}
+              >
+                Foto biasa
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => {
+                  const pending = pendingPhoto;
+                  setPendingPhoto(null);
+                  void sendPhoto(
+                    pending.file,
+                    pending.senderName,
+                    pending.caption,
+                    pending.senderSession,
+                    true,
+                  ).then(() => pending.clearCaption());
+                }}
+              >
+                👁 Sekali lihat
+              </button>
+              <button type="button" className="ghost-btn" onClick={() => setPendingPhoto(null)}>
+                Batal
+              </button>
             </div>
           </div>
         </div>

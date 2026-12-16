@@ -345,3 +345,199 @@ grant update (name) on public.cs_rooms to anon, authenticated;
 -- kolom baru ini; policy RLS pesan tidak berubah.
 alter table public.cs_room_messages
   add column if not exists sender_session text not null default '';
+
+-- ============================================================
+-- Admin login + aturan web + foto sekali lihat + tarik pesan
+-- (WAJIB jalankan ulang file ini di Supabase SQL Editor).
+--
+-- Akun admin: kata sandi hanya hash SHA-256(salt + kata sandi),
+-- sesi hanya hash token. Tabel admin tidak bisa dibaca/ditulis
+-- langsung oleh anon; semua lewat fungsi security definer.
+-- Akun admin PERTAMA boleh dibuat siapa saja (bootstrap), akun
+-- berikutnya hanya oleh admin yang sedang login.
+-- Batas jujur: ini bukan Supabase Auth. Tidak ada verifikasi
+-- email, reset kata sandi, atau pembatasan percobaan login.
+-- ============================================================
+
+create table if not exists public.cs_admins (
+  username text primary key check (username ~ '^[a-z0-9_]{3,32}$'),
+  password_hash text not null,
+  password_salt text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.cs_admin_sessions (
+  token_hash text primary key,
+  username text not null references public.cs_admins (username) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default now() + interval '7 days'
+);
+
+-- Aturan web yang diatur admin, berlaku untuk semua pengguna.
+create table if not exists public.cs_settings (
+  key text primary key,
+  value jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.cs_settings (key, value)
+values ('global', '{}'::jsonb)
+on conflict (key) do nothing;
+
+-- Foto sekali lihat + pesan ditarik.
+alter table public.cs_room_messages
+  add column if not exists view_once boolean not null default false;
+alter table public.cs_room_messages
+  add column if not exists viewed_at timestamptz;
+alter table public.cs_room_messages
+  add column if not exists recalled boolean not null default false;
+
+alter table public.cs_admins enable row level security;
+alter table public.cs_admin_sessions enable row level security;
+alter table public.cs_settings enable row level security;
+
+-- Aturan boleh dibaca semua pengguna; menulis hanya lewat RPC admin.
+drop policy if exists "settings read" on public.cs_settings;
+create policy "settings read" on public.cs_settings
+  for select using (true);
+
+revoke all on public.cs_admins from anon, authenticated;
+revoke all on public.cs_admin_sessions from anon, authenticated;
+revoke insert, update, delete on public.cs_settings from anon, authenticated;
+grant select on public.cs_settings to anon, authenticated;
+
+create or replace function public.cs_admin_exists()
+returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+  select exists (select 1 from public.cs_admins);
+$$;
+
+create or replace function public.cs_admin_salt(p_username text)
+returns text
+language sql
+security definer
+set search_path = public
+as $$
+  select password_salt from public.cs_admins where username = p_username;
+$$;
+
+create or replace function public.cs_admin_verify(p_token_hash text)
+returns text
+language sql
+security definer
+set search_path = public
+as $$
+  select username from public.cs_admin_sessions
+  where token_hash = p_token_hash and expires_at > now();
+$$;
+
+create or replace function public.cs_admin_register(
+  p_username text,
+  p_hash text,
+  p_salt text,
+  p_session_token_hash text default ''
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  -- Bootstrap: admin pertama bebas dibuat. Setelah itu wajib sesi admin.
+  if exists (select 1 from public.cs_admins)
+     and public.cs_admin_verify(coalesce(p_session_token_hash, '')) is null then
+    return false;
+  end if;
+  insert into public.cs_admins (username, password_hash, password_salt)
+  values (p_username, p_hash, p_salt)
+  on conflict (username) do nothing;
+  return found;
+end;
+$$;
+
+create or replace function public.cs_admin_login(
+  p_username text,
+  p_hash text,
+  p_token_hash text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.cs_admins
+    where username = p_username and password_hash = p_hash
+  ) then
+    return false;
+  end if;
+  delete from public.cs_admin_sessions where expires_at <= now();
+  insert into public.cs_admin_sessions (token_hash, username, expires_at)
+  values (p_token_hash, p_username, now() + interval '7 days')
+  on conflict (token_hash) do update
+    set username = excluded.username, expires_at = excluded.expires_at;
+  return true;
+end;
+$$;
+
+create or replace function public.cs_admin_logout(p_token_hash text)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  delete from public.cs_admin_sessions where token_hash = p_token_hash;
+$$;
+
+create or replace function public.cs_update_settings(
+  p_token_hash text,
+  p_value jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return false;
+  end if;
+  insert into public.cs_settings (key, value, updated_at)
+  values ('global', coalesce(p_value, '{}'::jsonb), now())
+  on conflict (key) do update
+    set value = excluded.value, updated_at = now();
+  return true;
+end;
+$$;
+
+revoke all on function public.cs_admin_exists() from public;
+revoke all on function public.cs_admin_salt(text) from public;
+revoke all on function public.cs_admin_verify(text) from public;
+revoke all on function public.cs_admin_register(text, text, text, text) from public;
+revoke all on function public.cs_admin_login(text, text, text) from public;
+revoke all on function public.cs_admin_logout(text) from public;
+revoke all on function public.cs_update_settings(text, jsonb) from public;
+grant execute on function public.cs_admin_exists() to anon, authenticated;
+grant execute on function public.cs_admin_salt(text) to anon, authenticated;
+grant execute on function public.cs_admin_verify(text) to anon, authenticated;
+grant execute on function public.cs_admin_register(text, text, text, text) to anon, authenticated;
+grant execute on function public.cs_admin_login(text, text, text) to anon, authenticated;
+grant execute on function public.cs_admin_logout(text) to anon, authenticated;
+grant execute on function public.cs_update_settings(text, jsonb) to anon, authenticated;
+
+-- Realtime aturan: perubahan admin langsung berlaku ke pengguna online.
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public'
+      and tablename = 'cs_settings'
+  ) then
+    alter publication supabase_realtime add table public.cs_settings;
+  end if;
+end
+$$;

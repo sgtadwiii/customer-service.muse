@@ -23,9 +23,12 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   percobaan berulang, jadi pakai yang tidak gampang ditebak.
 - **Share foto**: tombol 📎 di kotak ketik mengirim foto (dikompres JPEG
   maks 1280px di browser, teks yang sedang diketik jadi keterangan).
-  Foto tampil di bubble dan bisa diklik membesar. Disimpan sebagai data
-  URL terbatas di baris pesan, ikut hilang setelah 12 jam dan ikut
-  terunduh saat Backup.
+  Ada pilihan **Foto biasa** (tersimpan di chat, bisa diklik membesar)
+  atau **👁 Sekali lihat**: penerima mengetuk untuk membuka, setelah itu
+  data foto dihapus dari database agar hemat penyimpanan. Batas jujur:
+  penerima tetap bisa tangkapan layar saat foto tampil. Foto biasa
+  disimpan sebagai data URL terbatas di baris pesan dan ikut terunduh
+  saat Backup.
 - **Mode Supabase Realtime** (env Supabase terisi): chat real-time antar
   perangkat/browser lewat tabel `cs_rooms` + `cs_room_messages`. Status
   online tampil di header chat, daftarnya di menu ⋮.
@@ -49,8 +52,10 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   pihak sama-sama "Orang Asing". Header chat hanya menampilkan status
   online/offline atau jumlah yang online.
 - **Lawan keluar**: di anonymous, bila pasangan keluar/offline muncul
-  popup dan chat tidak bisa dilanjutkan; pilih cari pasangan baru atau
-  kembali. Di room/chat pribadi, popup muncul bila semua pengguna lain
+  popup; bawaan aturan admin, pengguna bisa tetap di room untuk
+  membaca ulang chat (kotak ketik terkunci) atau cari pasangan baru
+  dari dalam room tanpa keluar halaman. Admin bisa mengubah aturan
+  ini jadi wajib memilih. Di room/chat pribadi, popup muncul bila semua pengguna lain
   keluar; kotak ketik terkunci sampai ada yang online lagi (pilihan
   "Tunggu di sini" atau keluar room). Masuk room yang masih kosong
   tidak memunculkan popup, tapi kotak ketik terkunci dengan keterangan
@@ -60,8 +65,15 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   yang online sekarang (unik per browser, yang sedang membuka halaman
   awal/mencari pasangan). Tombol cari pasangan memasangkanmu acak
   dengan pengguna lain yang online, bisa lewati/ganti pasangan dan
-  berhenti. Nama dan foto profil tidak ditampilkan, hanya bendera
-  negara. Pasangan lintas negara memicu animasi bendera + banner.
+  berhenti, dan cari pasangan lagi dari dalam room anonymous tanpa
+  keluar halaman. Nama dan foto profil tidak ditampilkan, hanya
+  bendera negara. "Pasangan ditemukan" dan info lintas negara tampil
+  sebagai pesan sistem di tengah chat dan hilang setelah percakapan
+  lebih dari 4 pesan. Pengguna yang sudah membuat profil punya
+  **Riwayat anonymous** di halaman awal untuk membaca ulang chat lama
+  selama belum kedaluwarsa; tamu tanpa akun, keluar = chat hilang.
+  Di anonymous juga ada **hapus pesan** dan **tarik pesan** sendiri,
+  bisa dimatikan admin.
   Negara terdeteksi dari zona waktu/bahasa browser (hanya negara,
   bukan lokasi presisi) dan bisa diganti manual di profil.
 - **Chat pribadi @username**: dari anonymous bagikan @username kamu
@@ -70,14 +82,20 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
 - **Pesan suara**: rekam dari mikrofon browser (maks 60 detik),
   tersimpan sebagai data audio terbatas ukuran di baris pesan dan
   ikut dibersihkan setelah 12 jam.
-- **Pesan berdurasi 12 jam**: pesan lebih tua dari 12 jam dibersihkan
-  dari sisi klien setiap ada pengguna membuka room, agar database
-  tidak penuh. Tombol **Backup** mengunduh riwayat chat sebagai file
+- **Pesan berdurasi diatur admin**: bawaan 12 jam, admin bisa mengubah
+  berapa jam pesan disimpan sebelum dibersihkan dari sisi klien setiap
+  ada pengguna membuka room, agar database tidak penuh. Tombol **Backup** mengunduh riwayat chat sebagai file
   JSON sebelum hilang. Pembersihan server sesungguhnya butuh pg_cron
   di Supabase, contoh perintahnya ada di `supabase/schema.sql`.
-- **Admin multi akun AI + token**: halaman `/admin` menyimpan beberapa
-  akun AI/provider, bisa ganti akun aktif, dan menampilkan pemakaian
-  token per akun dari respons API. Hanya terlihat di halaman admin.
+- **Admin login + aturan web + AI**: halaman `/admin` wajib login akun
+  admin. Akun admin pertama dibuat dari halaman itu (segera buat agar
+  tidak diambil orang lain), akun berikutnya hanya oleh admin yang
+  login. Admin mengatur aturan web untuk semua pengguna, tersimpan di
+  tabel `cs_settings`: lama pesan disimpan, hapus/tarik pesan
+  anonymous, perilaku pasangan keluar, riwayat anonymous, foto sekali
+  lihat, kirim foto, pesan suara, buka/tutup anonymous, dan
+  pengumuman halaman awal. Di halaman yang sama ada multi akun
+  AI/provider, ganti akun aktif, dan pemakaian token per akun.
 
 ## Cara pakai
 
@@ -129,8 +147,10 @@ NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 Tabel yang dipakai aplikasi sekarang: `cs_rooms`, `cs_room_messages`
 (termasuk kolom username, jenis pesan/suara/foto, reaksi, tanda dibaca,
 dan kunci room),
-`cs_profiles` (username + foto profil), dan `cs_anon_queue` (antrean
-pencocokan anonymous). **Penting: jalankan ulang `supabase/schema.sql`
+`cs_profiles` (username + foto profil), `cs_anon_queue` (antrean
+pencocokan anonymous), `cs_settings` (aturan web dari admin), serta
+`cs_admins` + `cs_admin_sessions` (login admin, hanya lewat fungsi
+server, kata sandi dan token tersimpan ter-hash). **Penting: jalankan ulang `supabase/schema.sql`
 di SQL Editor** setelah memperbarui aplikasi, agar tabel/kolom baru
 terbentuk dan tidak muncul error permission denied. Tabel `cs_leaderboard`, `cs_sessions`, dan
 `cs_conversations` adalah peninggalan simulasi customer service lama,
@@ -148,8 +168,10 @@ adalah halaman admin di browser; env server adalah cadangan.
 
 ### Cara utama: halaman Admin AI (/admin)
 
-1. Buka **`/admin`** langsung lewat URL. Halaman ini sengaja tidak
-   ditautkan dari tampilan publik.
+1. Buka **`/admin`** langsung lewat URL dan **login akun admin** (buat
+   akun admin pertama bila belum ada). Halaman ini sengaja tidak
+   ditautkan dari tampilan publik. Aturan web diatur di bagian
+   **Aturan web** halaman yang sama.
 2. Tambah akun AI sebanyak yang kamu mau (**+ Tambah akun AI**), pilih
    penyedia, isi label akun, **nama AI** (mis. Muse AI), **API key**
    dari akunmu sendiri, lalu base URL dan model terisi otomatis dari
