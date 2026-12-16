@@ -3159,7 +3159,7 @@ export default function RoomChat() {
             ) : null}
 
             <footer className="wa-foot">
-              <p>🔐 Chat pribadi terenkripsi end-to-end. Room grup & anonymous bisa dilihat admin untuk moderasi.</p>
+              <p>🔐 Chat terenkripsi end-to-end.</p>
               <p>🔒 Pesan hilang setelah {ttlLabel(settings.messageTtlHours)}. Backup sebelum hilang.</p>
               <p className="wa-credit">Developers: sgtadwii</p>
             </footer>
