@@ -1,5 +1,9 @@
--- Skema Supabase untuk Simulasi Customer Service Muse
+-- Skema Supabase untuk Muse Chat Room
 -- Jalankan di Supabase Dashboard > SQL Editor.
+-- Tabel yang dipakai aplikasi sekarang: cs_rooms dan cs_room_messages.
+-- Tabel cs_leaderboard, cs_sessions, cs_conversations adalah peninggalan
+-- simulasi customer service lama dan sudah tidak dipakai aplikasi;
+-- dibiarkan di sini agar data lama tidak hilang, boleh dihapus manual.
 
 create extension if not exists "pgcrypto";
 
@@ -126,3 +130,126 @@ begin
   end if;
 end
 $$;
+
+-- Izin akses untuk publishable/anon key dari frontend.
+-- Tanpa grant ini muncul error "permission denied for table ...".
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.cs_rooms to anon, authenticated;
+grant select, insert on public.cs_room_messages to anon, authenticated;
+grant select, insert on public.cs_leaderboard to anon, authenticated;
+grant select, insert, update, delete on public.cs_sessions to anon, authenticated;
+grant select, insert, update, delete on public.cs_conversations to anon, authenticated;
+
+-- ============================================================
+-- Fitur lanjutan chat room (WAJIB jalankan ulang file ini di
+-- Supabase SQL Editor agar fitur baru tidak error):
+-- profil username + foto, centang dibaca, reaksi emoji, pesan
+-- suara, chat anonymous acak, chat pribadi @username, dan
+-- pembersihan pesan lebih tua dari 12 jam dari sisi klien.
+-- ============================================================
+
+-- Profil pengguna sederhana (username unik + foto profil kecil).
+-- Catatan: tanpa Supabase Auth, ini klaim username demo, bukan akun aman.
+create table if not exists public.cs_profiles (
+  username text primary key check (username ~ '^[a-z0-9_]{3,24}$'),
+  display_name text not null default '',
+  avatar_data text not null default '' check (char_length(avatar_data) <= 90000),
+  country_code text not null default 'XX' check (char_length(country_code) = 2),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Kolom tambahan pesan: username pengirim, jenis pesan, suara,
+-- reaksi emoji, dan daftar pembaca (centang dibaca + waktu dibaca).
+alter table public.cs_room_messages
+  add column if not exists sender_username text not null default '';
+alter table public.cs_room_messages
+  add column if not exists kind text not null default 'text'
+  check (kind in ('text', 'voice'));
+alter table public.cs_room_messages
+  add column if not exists audio_data text
+  check (audio_data is null or char_length(audio_data) <= 950000);
+alter table public.cs_room_messages
+  add column if not exists audio_duration integer not null default 0
+  check (audio_duration between 0 and 120);
+alter table public.cs_room_messages
+  add column if not exists reactions jsonb not null default '{}'::jsonb;
+alter table public.cs_room_messages
+  add column if not exists read_by jsonb not null default '[]'::jsonb;
+
+-- Antrean pencocokan chat anonymous acak.
+create table if not exists public.cs_anon_queue (
+  session_id text primary key,
+  username text not null default '',
+  country_code text not null default 'XX' check (char_length(country_code) = 2),
+  status text not null default 'waiting' check (status in ('waiting', 'matched')),
+  partner_session text,
+  partner_country text not null default 'XX',
+  room_code text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists cs_anon_queue_waiting_idx
+  on public.cs_anon_queue (status, created_at);
+create index if not exists cs_room_messages_created_idx
+  on public.cs_room_messages (created_at);
+
+alter table public.cs_profiles enable row level security;
+alter table public.cs_anon_queue enable row level security;
+
+drop policy if exists "profiles read" on public.cs_profiles;
+create policy "profiles read" on public.cs_profiles
+  for select using (true);
+drop policy if exists "profiles insert" on public.cs_profiles;
+create policy "profiles insert" on public.cs_profiles
+  for insert with check (true);
+drop policy if exists "profiles update" on public.cs_profiles;
+create policy "profiles update" on public.cs_profiles
+  for update using (true) with check (true);
+
+drop policy if exists "anon queue all" on public.cs_anon_queue;
+create policy "anon queue all" on public.cs_anon_queue
+  for all using (true) with check (true);
+
+-- Pesan kini boleh diperbarui (reaksi + tanda dibaca) dan dihapus
+-- (pembersihan otomatis pesan lebih tua dari 12 jam dari klien).
+drop policy if exists "room messages update" on public.cs_room_messages;
+create policy "room messages update" on public.cs_room_messages
+  for update using (true) with check (true);
+drop policy if exists "room messages delete" on public.cs_room_messages;
+create policy "room messages delete" on public.cs_room_messages
+  for delete using (true);
+drop policy if exists "rooms delete" on public.cs_rooms;
+create policy "rooms delete" on public.cs_rooms
+  for delete using (true);
+
+-- Realtime untuk antrean anonymous dan profil (aman dijalankan ulang).
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public'
+      and tablename = 'cs_anon_queue'
+  ) then
+    alter publication supabase_realtime add table public.cs_anon_queue;
+  end if;
+end
+$$;
+
+-- Izin akses publishable/anon key untuk tabel/kolom baru.
+grant select, insert, update on public.cs_profiles to anon, authenticated;
+grant select, insert, update, delete on public.cs_anon_queue to anon, authenticated;
+grant select, insert, update, delete on public.cs_room_messages to anon, authenticated;
+grant select, insert, update, delete on public.cs_rooms to anon, authenticated;
+
+-- Opsional, pembersihan 12 jam yang sesungguhnya di server:
+-- aktifkan ekstensi pg_cron di Supabase (Database > Extensions),
+-- lalu jalankan perintah berikut sekali. Tanpa ini, pembersihan
+-- dilakukan klien setiap ada pengguna membuka room.
+-- select cron.schedule(
+--   'hapus-pesan-lebih-12-jam',
+--   '*/30 * * * *',
+--   $$delete from public.cs_room_messages
+--     where created_at < now() - interval '12 hours'$$
+-- );

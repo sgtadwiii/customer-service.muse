@@ -1,21 +1,64 @@
-# Simulasi Customer Service Muse
+# Muse Chat Room
 
-Web chattingan simulasi customer service dengan misi strategis. Kamu berperan sebagai CS yang menangani keluhan pelanggan **Kos Bahagia** dan **Toko Online**: air mati, tetangga berisik, WiFi lemot, nunggak sewa, motor hilang, paket telat, barang rusak, salah kirim, refund, dan CS lambat.
+Chat room dalam 1 web. **Akun 1** dan **Akun 2** bisa ngobrol real-time di
+room yang sama, dan ada peserta **AI agent bernama Muse AI** yang bisa
+dipanggil kapan saja dengan menulis `@ai ...` atau tombol **Tanya AI**.
 
-Setiap pilihan balasan berpengaruh ke **kepuasan pelanggan**, **reputasi**, **kas**, dan **skor**. Kamu juga bisa mengetik balasan sendiri; sistem menilai kata kunci seperti empati, kecepatan tindakan, teknisi/pengecekan, refund, voucher, dan bahasa yang melempar tanggung jawab.
+Halaman utama `/` adalah halaman chat room penuh. Route lama `/room` tetap
+bekerja dan menampilkan halaman yang sama, jadi link room yang sudah
+dibagikan tidak rusak.
 
 ## Fitur
 
-- Tampilan aplikasi chat CS profesional: sidebar percakapan, avatar inisial, status online, badge belum dibaca, prioritas keluhan, bubble chat, indikator mengetik.
-- Panel kanan: profil pelanggan, meter kepuasan, reputasi, kas, skor, level/hari, dan misi hari ini.
-- 10 skenario pelanggan, masing-masing 2 tahap keluhan berantai.
-- Pilihan balasan strategis atau balasan bebas yang dinilai otomatis.
-- Misi yang bisa diklaim hadiahnya.
-- Pelanggan baru bisa didatangkan, hari berikutnya bisa dimulai, progres dasar tersimpan di browser.
-- Supabase opsional untuk papan skor. Tanpa Supabase, aplikasi tetap jalan penuh dalam mode demo lokal.
-- **Room Chat** di `/room`: akun 1 bisa chat dengan akun 2 dalam 1 web. Dengan Supabase, chat berjalan real-time antar perangkat/browser lewat kode room yang sama. Tanpa Supabase, mode demo lokal menampilkan dua panel akun berdampingan di browser yang sama.
-- Static export Next.js, siap deploy ke GitHub Pages lewat GitHub Actions.
-- Responsif untuk desktop dan HP.
+- Masuk room dengan nama akun bebas (mis. Akun 1 / Akun 2) dan kode room
+  (ketik sendiri atau klik **Acak**). Kode bisa dibagikan lewat link
+  `?room=KODE`, ada tombol **Salin link room**.
+- **Mode Supabase Realtime** (env Supabase terisi): chat real-time antar
+  perangkat/browser lewat tabel `cs_rooms` + `cs_room_messages`, lengkap
+  dengan daftar akun online (presence) di sidebar.
+- **Mode demo lokal** (env Supabase kosong): dua panel Akun 1 dan Akun 2
+  berdampingan di browser yang sama, pesan tersimpan di `localStorage`
+  dan sinkron antar-tab.
+- **AI agent Muse AI** ikut sebagai peserta room: panggil dengan `@ai`
+  di pesan atau tombol **Tanya AI**. Jawabannya masuk ke room sebagai
+  pesan dari Muse AI, lengkap dengan indikator sedang mengetik.
+- Tampilan aplikasi chat modern gaya Telegram: sidebar room + daftar
+  online, animasi pesan masuk, pembatas tanggal, centang terkirim ✓ dan
+  dibaca ✓✓ biru lengkap dengan tanggal/waktu dibaca, indikator
+  "sedang mengetik", emoji picker, dan reaksi emoji pada pesan.
+- **Profil akun sederhana**: username unik (@username), nama tampilan,
+  dan foto profil (dikecilkan otomatis) tampil di room biasa dan chat
+  pribadi. Ini klaim username tanpa kata sandi, bukan login aman.
+- **Chat anonymous acak**: tombol cari pasangan memasangkanmu acak
+  dengan pengguna lain yang online, bisa lewati/ganti pasangan dan
+  berhenti. Nama dan foto profil tidak ditampilkan, hanya bendera
+  negara. Pasangan lintas negara memicu animasi bendera + banner.
+  Negara terdeteksi dari zona waktu/bahasa browser (hanya negara,
+  bukan lokasi presisi) dan bisa diganti manual di profil.
+- **Chat pribadi @username**: dari anonymous bagikan @username kamu
+  atau klik @username pasangan, atau isi @username teman di halaman
+  utama, lalu lanjut chat berdua.
+- **Pesan suara**: rekam dari mikrofon browser (maks 60 detik),
+  tersimpan sebagai data audio terbatas ukuran di baris pesan dan
+  ikut dibersihkan setelah 12 jam.
+- **Pesan berdurasi 12 jam**: pesan lebih tua dari 12 jam dibersihkan
+  dari sisi klien setiap ada pengguna membuka room, agar database
+  tidak penuh. Tombol **Backup** mengunduh riwayat chat sebagai file
+  JSON sebelum hilang. Pembersihan server sesungguhnya butuh pg_cron
+  di Supabase, contoh perintahnya ada di `supabase/schema.sql`.
+- **Admin multi akun AI + token**: halaman `/admin` menyimpan beberapa
+  akun AI/provider, bisa ganti akun aktif, dan menampilkan pemakaian
+  token per akun dari respons API. Hanya terlihat di halaman admin.
+
+## Cara pakai
+
+1. Akun 1 buka webnya, isi nama dan kode room (misalnya `MUSE01`),
+   klik **Buat / masuk room**.
+2. Akun 2 buka web yang sama, isi nama Akun 2 dan kode room yang sama
+   persis, lalu masuk.
+3. Keduanya langsung bisa saling kirim pesan. Untuk bertanya ke AI,
+   tulis `@ai jelaskan apa itu fotosintesis` lalu Kirim, atau tulis
+   pertanyaan lalu klik **Tanya AI**.
 
 ## Jalan lokal
 
@@ -30,17 +73,21 @@ Build produksi:
 
 ```bash
 npm run build
+npm run start
 ```
 
-Hasil static export ada di folder `out/`.
+## Konfigurasi Supabase (chat antar perangkat)
 
-## Konfigurasi Supabase
-
-Supabase bersifat opsional. Tanpa konfigurasi, aplikasi berjalan dengan data lokal/demo dan skor tersimpan di browser.
+Supabase bersifat opsional. Tanpa konfigurasi, aplikasi berjalan dalam
+mode demo lokal dua panel akun.
 
 1. Buat project di [Supabase](https://supabase.com).
-2. Buka **SQL Editor**, lalu jalankan isi file [`supabase/schema.sql`](supabase/schema.sql).
-3. Buka **Project Settings > API**, salin **Project URL** dan **anon public key**.
+2. Buka **SQL Editor**, lalu jalankan isi file
+   [`supabase/schema.sql`](supabase/schema.sql). Skrip ini aman dijalankan
+   ulang. Untuk reset total (hapus semua tabel `cs_*` lalu buat ulang),
+   pakai [`supabase/reset.sql`](supabase/reset.sql).
+3. Buka **Project Settings > API**, salin **Project URL** dan
+   **publishable/anon key**.
 4. Buat file `.env.local` dari `.env.example`:
 
 ```env
@@ -48,74 +95,131 @@ NEXT_PUBLIC_SUPABASE_URL=https://xxxxxxxxxxxx.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ```
 
-5. Jalankan ulang `npm run dev`. Panel kanan akan menunjukkan **Database: Supabase**, tombol **Simpan skor** akan menulis ke tabel `cs_leaderboard`, dan papan skor teratas akan ditampilkan.
+5. Jalankan ulang `npm run dev`. Badge di header akan menunjukkan
+   **Supabase Realtime**.
 
-> Catatan keamanan: skema contoh memakai kebijakan RLS publik sederhana agar game demo langsung jalan. Untuk produksi, tambahkan Supabase Auth dan persempit kebijakan insert/update per pengguna.
+Tabel yang dipakai aplikasi sekarang: `cs_rooms`, `cs_room_messages`
+(termasuk kolom username, jenis pesan/suara, reaksi, dan tanda dibaca),
+`cs_profiles` (username + foto profil), dan `cs_anon_queue` (antrean
+pencocokan anonymous). **Penting: jalankan ulang `supabase/schema.sql`
+di SQL Editor** setelah memperbarui aplikasi, agar tabel/kolom baru
+terbentuk dan tidak muncul error permission denied. Tabel `cs_leaderboard`, `cs_sessions`, dan
+`cs_conversations` adalah peninggalan simulasi customer service lama,
+sudah tidak dipakai, dan dibiarkan di schema agar data lama tidak hilang.
 
-## Room Chat (akun 1 chat dengan akun 2)
+> Catatan keamanan: skema contoh memakai kebijakan RLS publik sederhana
+> agar demo langsung jalan. Untuk produksi, tambahkan Supabase Auth dan
+> persempit kebijakan per pengguna. Jangan pernah memakai `service_role`
+> key di frontend.
 
-Buka halaman **`/room`** atau klik tombol **Room Chat** di halaman utama.
+## AI Agent (Muse AI)
 
-Cara pakai:
+Ada dua cara mengaktifkan AI. Jalur utama sesuai permintaan pengguna
+adalah halaman admin di browser; env server adalah cadangan.
 
-1. Akun 1 isi nama akun (misalnya `Akun 1`) dan kode room (misalnya `MUSE01`, atau klik **Acak**), lalu klik **Buat / masuk room**.
-2. Akun 2 buka web yang sama di perangkat/browser lain, isi nama `Akun 2` dan kode room yang sama persis, lalu masuk.
-3. Keduanya langsung bisa saling kirim pesan. Di mode Supabase ada daftar akun online dan tombol **Salin link room** untuk membagikan link berisi kode room.
+### Cara utama: halaman Admin AI (/admin)
 
-Dua mode:
+1. Buka **`/admin`** (atau klik tombol **Admin AI** di header chat room).
+2. Tambah akun AI sebanyak yang kamu mau (**+ Tambah akun AI**), pilih
+   penyedia, isi label akun, **nama AI** (mis. Muse AI), **API key**
+   dari akunmu sendiri, lalu base URL dan model terisi otomatis dari
+   preset (boleh diubah manual).
+3. Klik **Simpan akun ini di browser**, lalu **Tes koneksi AI**.
+   Akun yang dipakai room adalah akun berlabel **Aktif di room**;
+   ganti lewat tombol **Jadikan aktif**.
+4. Pemakaian token tiap akun (prompt + jawaban + total, jumlah
+   panggilan, terakhir dipakai) tampil di kartu akun, hanya di
+   halaman admin ini. Angka berasal dari field `usage` respons
+   penyedia; bila penyedia tidak mengembalikannya, panggilan dihitung
+   tanpa token.
+5. Kembali ke chat room, masuk room, tulis `@ai halo` atau klik
+   **Tanya AI**.
 
-- **Mode Supabase Realtime** (env `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` atau `NEXT_PUBLIC_SUPABASE_ANON_KEY` terisi): pesan disimpan di tabel `cs_room_messages`, room di tabel `cs_rooms`, dan pesan baru muncul real-time lewat Supabase Realtime. Bisa beda perangkat dan beda browser.
-- **Mode demo lokal** (env Supabase kosong): setelah masuk room, tampil dua panel **Akun 1** dan **Akun 2** berdampingan dalam 1 web. Pesan tersimpan di `localStorage` dan sinkron antar-tab di browser yang sama, tetapi tidak bisa beda perangkat.
+Konfigurasi itu disimpan di **localStorage browser perangkat admin** dan
+API dipanggil **langsung dari browser** dengan format chat completions
+yang kompatibel OpenAI (`POST {baseUrl}/chat/completions`).
 
-### SQL tambahan untuk Room Chat
+> **Peringatan keamanan:** API key tersimpan di browser perangkat ini dan
+> bisa dilihat siapa pun yang bisa membuka browser ini, termasuk lewat
+> DevTools. Hanya untuk pemakaian pribadi/demo di perangkat sendiri.
+> Jangan dipakai di komputer bersama, jangan bagikan key, dan gunakan
+> tombol **Hapus semua API key** di halaman /admin bila perangkat akan dipakai
+> orang lain. Konfigurasi hanya berlaku di browser itu; perangkat lain
+> perlu mengisi halaman admin sendiri. Sebagian penyedia juga bisa
+> memblokir panggilan langsung dari browser (CORS); bila itu terjadi,
+> UI akan mengatakannya dan jalur env server di bawah bisa jadi cadangan.
 
-Bila project Supabase sudah dibuat sebelum fitur ini ada, jalankan ulang isi [`supabase/schema.sql`](supabase/schema.sql) di **Supabase Dashboard > SQL Editor**. Bagian room chat di file itu membuat tabel `cs_rooms` dan `cs_room_messages`, kebijakan RLS publik sederhana untuk demo, indeks pesan per room, dan mengaktifkan tabel pesan ke publikasi `supabase_realtime`. Skripnya aman dijalankan ulang.
+Bila API key belum diisi, AI di room menyampaikan bahwa ia belum
+dikonfigurasi dan mengarahkan ke halaman /admin. Tidak ada jawaban
+pura-pura.
 
-Setelah SQL dijalankan dan env terisi, deploy ulang (di Vercel: **Deployments > Redeploy**) agar env terbaca saat build, lalu buka `/room`. Header halaman room akan menunjukkan **Supabase Realtime**.
+### Opsi penyedia AI gratis / freemium
 
+Preset di halaman /admin (dan format yang sama untuk env server):
 
-## Deploy ke GitHub Pages
+| Penyedia | Base URL | Contoh model | Catatan |
+| --- | --- | --- | --- |
+| Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | Ada tier gratis dengan batas rate harian. |
+| Google AI Studio (Gemini) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.0-flash` | Ada tier gratis untuk model Gemini tertentu. |
+| OpenRouter | `https://openrouter.ai/api/v1` | model berakhiran `:free` | Beberapa model gratis dengan batas pemakaian. |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` | Berbayar, tidak ada tier gratis reguler. |
 
-Repo ini sudah dilengkapi workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+Batas gratis, daftar model, dan syarat tiap penyedia **bisa berubah
+sewaktu-waktu** — cek halaman harga/dokumentasi resmi penyedia sebelum
+memakai, dan buat API key dari akunmu sendiri.
 
-1. Push kode ke branch `main`.
-2. Di GitHub, buka **Settings > Pages**.
-3. Pada **Build and deployment > Source**, pilih **GitHub Actions**.
-4. Workflow akan build static export dengan `NEXT_PUBLIC_BASE_PATH=/nama-repo` dan deploy otomatis.
-5. URL hasilnya kira-kira `https://username.github.io/nama-repo/`.
+### Cara cadangan: env server (AI_API_KEY di Vercel)
 
-Bila ingin Supabase aktif di GitHub Pages, tambahkan repository variables di **Settings > Secrets and variables > Actions > Variables**:
+Bila API key di browser kosong, aplikasi mencoba route server
+[`app/api/ai/route.ts`](app/api/ai/route.ts) yang membaca env:
 
-- `NEXT_PUBLIC_SUPABASE_URL`
-- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
+| Env | Wajib | Keterangan |
+| --- | --- | --- |
+| `AI_API_KEY` | Ya | API key penyedia AI. **Jangan** beri awalan `NEXT_PUBLIC_`. |
+| `AI_MODEL` | Tidak | Nama model. Default `gpt-4o-mini`. |
+| `AI_BASE_URL` | Tidak | Base URL API kompatibel OpenAI. Default `https://api.openai.com/v1`. |
 
-Anon key memang dirancang untuk dipakai di browser dan dilindungi Row Level Security. Jangan pernah memakai `service_role` key di frontend atau GitHub Pages.
+Di Vercel, isi env ini di **Settings > Environment Variables**, lalu
+**redeploy**. Jalur ini lebih aman untuk pemakaian publik karena key
+tidak pernah sampai ke browser, dan tidak kena batasan CORS penyedia.
 
-## Deploy ke Vercel / Netlify
+## Deploy ke Vercel
 
-Aplikasi ini juga bisa diimpor langsung ke Vercel atau Netlify:
+Aplikasi ini **tidak lagi memakai static export**, karena cadangan AI
+agent memakai route handler server (`/api/ai`). Deploy yang didukung
+adalah Vercel (atau server Node lain):
 
-- Framework: Next.js
-- Build command: `npm run build`
-- Environment variables: `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` bila memakai Supabase
-- Untuk domain root, kosongkan `NEXT_PUBLIC_BASE_PATH`
+1. Import repo ini ke Vercel, framework terdeteksi Next.js otomatis.
+2. Isi Environment Variables: `NEXT_PUBLIC_SUPABASE_URL`,
+   `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, dan bila memakai AI:
+   `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`.
+3. Deploy. Setiap push ke branch utama akan deploy ulang otomatis.
+
+Workflow GitHub Pages lama sudah dihapus: hosting statis murni seperti
+GitHub Pages tidak bisa menjalankan `/api/ai`, sehingga cadangan env
+server tidak tersedia di sana. Jalur utama halaman /admin tetap bisa
+bekerja di hosting statis selama penyedia AI mengizinkan panggilan dari
+browser (CORS).
 
 ## Struktur proyek
 
 ```text
 app/
-  globals.css      Desain aplikasi chat CS
-  layout.tsx       Metadata dan layout dasar
-  page.tsx         UI dan gameplay simulasi CS
-  room/page.tsx    Room chat akun 1 dan akun 2 (Supabase Realtime / demo lokal)
+  globals.css            Desain aplikasi chat room
+  layout.tsx             Metadata dan layout dasar
+  page.tsx               Halaman utama = chat room
+  room/page.tsx          Route lama /room, komponen yang sama
+  components/RoomChat.tsx  UI + logika chat room dan pemanggilan AI
+  admin/page.tsx         Halaman admin: multi akun AI + token di browser
+  api/ai/route.ts        Route server AI agent (cadangan env AI_API_KEY)
 lib/
-  scenarios.ts     Data pelanggan, keluhan, pilihan balasan, misi
-  supabase.ts      Integrasi Supabase opsional + fallback demo
+  supabase.ts            Klien Supabase opsional + deteksi konfigurasi
+  ai-config.ts           Multi akun AI + statistik token localStorage
+  profile.ts             Profil username/foto + deteksi negara
 supabase/
-  schema.sql       Skema database Supabase
-.github/workflows/
-  deploy.yml       Deploy otomatis ke GitHub Pages
-.env.example       Contoh konfigurasi environment
+  schema.sql             Skema database (room, pesan, profil, anonymous)
+  reset.sql              Reset total lalu buat ulang skema
+.env.example             Contoh konfigurasi environment
 ```
 
 ## Teknologi
@@ -123,5 +227,6 @@ supabase/
 - Next.js App Router
 - TypeScript
 - React
-- Supabase JS (opsional)
+- Supabase JS + Realtime (opsional)
+- API AI kompatibel OpenAI (opsional, dari browser via /admin atau route server)
 - CSS murni, tanpa library UI berat

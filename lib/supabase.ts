@@ -1,5 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
+// Klien Supabase untuk chat room (tabel cs_rooms + cs_room_messages).
+// Env bersifat opsional: tanpa env, aplikasi jalan dalam mode demo lokal.
+
 let client: SupabaseClient | null = null;
 
 export function getSupabase(): SupabaseClient | null {
@@ -18,34 +21,4 @@ export function isSupabaseConfigured(): boolean {
       (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY),
   );
-}
-
-export type LeaderboardEntry = {
-  id?: string;
-  player_name: string;
-  score: number;
-  reputation: number;
-  cash: number;
-  day: number;
-  created_at?: string;
-};
-
-export async function saveScore(entry: LeaderboardEntry): Promise<string> {
-  const supabase = getSupabase();
-  if (!supabase) return "Mode demo: skor tersimpan lokal di browser.";
-  const { error } = await supabase.from("cs_leaderboard").insert(entry);
-  if (error) return `Gagal simpan ke Supabase: ${error.message}`;
-  return "Skor tersimpan ke Supabase.";
-}
-
-export async function fetchLeaderboard(): Promise<LeaderboardEntry[]> {
-  const supabase = getSupabase();
-  if (!supabase) return [];
-  const { data, error } = await supabase
-    .from("cs_leaderboard")
-    .select("player_name, score, reputation, cash, day, created_at")
-    .order("score", { ascending: false })
-    .limit(10);
-  if (error || !data) return [];
-  return data as LeaderboardEntry[];
 }

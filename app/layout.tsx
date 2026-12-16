@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Simulasi Customer Service Muse",
+  title: "Muse Chat Room",
   description:
-    "Web chattingan simulasi customer service dengan misi strategis: tangani keluhan pelanggan kos dan toko online, jaga kepuasan, reputasi, dan kas.",
+    "Chat room dalam 1 web: Akun 1 dan Akun 2 bisa ngobrol real-time lewat kode room yang sama, plus AI agent Muse AI yang bisa dipanggil dengan @ai.",
 };
 
 export default function RootLayout({
