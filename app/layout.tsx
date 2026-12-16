@@ -1,17 +1,29 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Muse Chat Room",
-  description:
-    "Chat room dalam 1 web: Akun 1 dan Akun 2 bisa ngobrol real-time lewat kode room yang sama, plus AI agent Muse AI yang bisa dipanggil dengan @ai.",
+  title: "Muse Chat",
+  description: "Chat room real-time: room berkode, anonymous acak, dan chat pribadi.",
 };
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#111b21",
+};
+
+// Mode gelap adalah bawaan; pilihan pengguna dibaca sebelum halaman tampil
+// agar tidak berkedip terang.
+const themeScript = `(function(){try{var t=localStorage.getItem("muse-chat-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark";}catch(e){document.documentElement.dataset.theme="dark";}})();`;
 
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="id">
+    <html lang="id" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
       <body>{children}</body>
     </html>
   );

@@ -253,3 +253,88 @@ grant select, insert, update, delete on public.cs_rooms to anon, authenticated;
 --   $$delete from public.cs_room_messages
 --     where created_at < now() - interval '12 hours'$$
 -- );
+
+-- ============================================================
+-- Kunci room + share foto (WAJIB jalankan ulang file ini di
+-- Supabase SQL Editor agar fitur baru tidak error).
+--
+-- Kunci room: kata sandi TIDAK disimpan mentah. Klien menghitung
+-- hash SHA-256(salt + kata sandi); yang disimpan hanya hash+salt.
+-- Kolom password_hash sengaja tidak bisa dibaca peran anon:
+-- verifikasi dan ganti kunci lewat fungsi server di bawah.
+-- Batas jujur: ini penghalang masuk lewat aplikasi, bukan
+-- enkripsi end-to-end. Orang yang tahu kode room tetap bisa
+-- mencoba menebak kata sandi lewat fungsi verifikasi, jadi pakai
+-- kata sandi yang tidak gampang ditebak.
+-- ============================================================
+
+alter table public.cs_rooms
+  add column if not exists password_hash text;
+alter table public.cs_rooms
+  add column if not exists password_salt text;
+
+-- Foto: JPEG terkompres di klien, disimpan sebagai data URL di
+-- baris pesan (sama seperti suara), ikut dibersihkan 12 jam.
+alter table public.cs_room_messages
+  add column if not exists image_data text
+  check (image_data is null or char_length(image_data) <= 950000);
+alter table public.cs_room_messages
+  drop constraint if exists cs_room_messages_kind_check;
+alter table public.cs_room_messages
+  add constraint cs_room_messages_kind_check
+  check (kind in ('text', 'voice', 'photo'));
+
+-- Verifikasi kata sandi room di server; hash tidak pernah keluar.
+create or replace function public.cs_verify_room_password(p_code text, p_hash text)
+returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.cs_rooms
+    where code = p_code and password_hash is not null and password_hash = p_hash
+  );
+$$;
+
+-- Pasang / ganti / hapus kunci. Bila room sudah terkunci, hash
+-- kata sandi saat ini wajib cocok. p_new_hash null = hapus kunci.
+create or replace function public.cs_set_room_lock(
+  p_code text,
+  p_current_hash text,
+  p_new_hash text,
+  p_new_salt text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_hash text;
+begin
+  select password_hash into v_hash from public.cs_rooms where code = p_code;
+  if not found then
+    return false;
+  end if;
+  if v_hash is not null and (p_current_hash is null or p_current_hash <> v_hash) then
+    return false;
+  end if;
+  update public.cs_rooms
+  set password_hash = p_new_hash, password_salt = p_new_salt
+  where code = p_code;
+  return true;
+end;
+$$;
+
+revoke all on function public.cs_verify_room_password(text, text) from public;
+revoke all on function public.cs_set_room_lock(text, text, text, text) from public;
+grant execute on function public.cs_verify_room_password(text, text) to anon, authenticated;
+grant execute on function public.cs_set_room_lock(text, text, text, text) to anon, authenticated;
+
+-- Batasi kolom cs_rooms yang bisa diakses anon: password_hash
+-- tidak termasuk, jadi hash tidak bisa dibaca dari frontend.
+revoke select, insert, update on public.cs_rooms from anon, authenticated;
+grant select (code, name, created_at, password_salt) on public.cs_rooms to anon, authenticated;
+grant insert (code, name, created_at, password_hash, password_salt) on public.cs_rooms to anon, authenticated;
+grant update (name) on public.cs_rooms to anon, authenticated;

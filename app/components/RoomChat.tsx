@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import {
   FormEvent,
   useCallback,
@@ -29,30 +28,30 @@ import {
   type UserProfile,
 } from "@/lib/profile";
 
-// Muse Chat Room: room chat real-time + AI agent + chat anonymous acak +
-// chat pribadi @username, dengan gaya Telegram (animasi pesan, centang
-// terkirim/dibaca + waktu dibaca, indikator mengetik, reaksi emoji,
-// pesan suara).
+// Muse Chat Room: chat room real-time ala WhatsApp untuk publik mobile.
+// Layar awal berupa daftar menu/percakapan, lalu masuk ke layar chat penuh
+// dengan tombol kembali. Mode gelap adalah bawaan.
 //
 // Mode Supabase (env NEXT_PUBLIC_SUPABASE_* terisi): chat antar perangkat
-// lewat cs_rooms + cs_room_messages, profil di cs_profiles, pencocokan
-// anonymous lewat cs_anon_queue, presence untuk daftar online/mengetik.
-// Mode demo lokal (env kosong): dua panel akun di browser yang sama,
-// pesan di localStorage, sinkron antar-tab. Anonymous demo memakai dua
-// panel yang sama sebagai dua orang asing tanpa foto profil.
+// lewat cs_rooms + cs_room_messages, profil di cs_profiles, anonymous
+// lewat cs_anon_queue, presence untuk status online/mengetik.
+// Mode demo lokal (env kosong): dua panel akun di browser yang sama.
 //
-// Pesan berumur lebih dari 12 jam dibersihkan dari sisi klien setiap ada
-// pengguna membuka room (tombol Backup mengunduh riwayat sebelum hilang).
-// Pembersihan server sesungguhnya butuh pg_cron, contohnya ada di
-// supabase/schema.sql.
+// Room bisa dikunci kata sandi: yang disimpan hanya hash SHA-256 + salt,
+// diverifikasi lewat fungsi server cs_verify_room_password. Ini penghalang
+// masuk lewat aplikasi, bukan enkripsi end-to-end.
+// Foto dibagikan sebagai JPEG terkompres di baris pesan (maks ~950 ribu
+// karakter data URL), sama seperti pesan suara, dan ikut hilang 12 jam.
+// Pesan >12 jam dibersihkan klien saat room dibuka; tombol Backup
+// mengunduh riwayat. Pembersihan server butuh pg_cron (lihat schema.sql).
 //
-// AI agent dipanggil dengan "@ai ..." atau tombol Tanya AI. Nama AI + API
-// key multi akun diatur admin di /admin (localStorage browser admin);
-// pemakaian token hanya tampil di /admin. Cadangan env server /api/ai.
+// AI tetap bisa dipanggil diam-diam dengan "@ai ..." tanpa ditampilkan di
+// UI publik. Pengaturan AI ada di /admin (dibuka langsung lewat URL).
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 const MESSAGE_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_VOICE_SECONDS = 60;
 const MAX_VOICE_DATA_LENGTH = 950_000;
+const MAX_IMAGE_DATA_LENGTH = 950_000;
 const EMOJIS = ["😀", "😂", "🥰", "😎", "🤔", "👍", "👏", "🙏", "🔥", "❤️", "🎉", "😢", "😮", "👋", "💯", "✨"];
 const REACTION_EMOJIS = ["❤️", "👍", "😂", "😮", "😢", "🔥"];
 
@@ -64,8 +63,9 @@ type RoomMessage = {
   sender_name: string;
   sender_username?: string;
   body: string;
-  kind?: "text" | "voice";
+  kind?: "text" | "voice" | "photo";
   audio_data?: string | null;
+  image_data?: string | null;
   audio_duration?: number;
   reactions?: Record<string, string[]>;
   read_by?: ReadMark[];
@@ -89,7 +89,6 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
 ];
 
 const COLORS = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed", "#0891b2"];
-type AiState = "checking" | "ready" | "off";
 
 function makeRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -182,6 +181,85 @@ function aiQuestionFrom(body: string): string | null {
   return question || "Halo, perkenalkan dirimu singkat dan tanyakan apa yang bisa kamu bantu.";
 }
 
+
+// --- Kunci room: hash SHA-256(salt + kata sandi), tidak pernah mentah ---
+function makeSalt() {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashRoomPassword(salt: string, password: string): Promise<string> {
+  const text = `${salt}:${password}`;
+  if (crypto?.subtle) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  // Cadangan konteks non-aman (http): hash sederhana, hanya penghalang kasar.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    h1 = Math.imul(h1 ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 + text.charCodeAt(i) * (i + 7), 0x85ebca6b) >>> 0;
+  }
+  return `fallback-${h1.toString(16)}-${h2.toString(16)}`;
+}
+
+type RoomLock = { hash: string; salt: string };
+
+function demoLockKey(code: string) {
+  return `muse-room-lock-${code}`;
+}
+
+function loadDemoLock(code: string): RoomLock | null {
+  try {
+    const raw = localStorage.getItem(demoLockKey(code));
+    return raw ? (JSON.parse(raw) as RoomLock) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Kompres foto jadi JPEG maks 1280px agar muat disimpan di baris pesan.
+async function compressPhotoFile(file: File): Promise<string> {
+  if (!file.type.startsWith("image/")) throw new Error("File yang dipilih bukan gambar.");
+  if (file.size > 12 * 1024 * 1024) throw new Error("Foto maksimal 12 MB sebelum dikompres.");
+  const bitmap = await createImageBitmap(file);
+  let maxSide = 1280;
+  let quality = 0.82;
+  let dataUrl = "";
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Browser tidak mendukung pengolahan gambar.");
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    dataUrl = canvas.toDataURL("image/jpeg", quality);
+    if (dataUrl.length <= MAX_IMAGE_DATA_LENGTH) break;
+    maxSide = Math.round(maxSide * 0.75);
+    quality = Math.max(0.45, quality - 0.12);
+  }
+  bitmap.close();
+  if (dataUrl.length > MAX_IMAGE_DATA_LENGTH) {
+    throw new Error("Foto masih terlalu besar setelah dikompres, coba foto lain.");
+  }
+  return dataUrl;
+}
+
+type RecentRoom = { code: string; locked: boolean; at: number };
+
+function loadRecentRooms(): RecentRoom[] {
+  try {
+    const raw = localStorage.getItem("muse-recent-rooms");
+    const parsed = raw ? (JSON.parse(raw) as RecentRoom[]) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
 function dmRoomCode(a: string, b: string) {
   const [first, second] = [a, b].sort();
   return `DM-${first}-${second}`.toUpperCase().slice(0, 64);
@@ -210,7 +288,6 @@ export default function RoomChat() {
   const [typingNames, setTypingNames] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
-  const [aiState, setAiState] = useState<AiState>("checking");
   const [aiAccount, setAiAccount] = useState<AiAccount | null>(null);
   const [serverAiReady, setServerAiReady] = useState(false);
   const [aiTyping, setAiTyping] = useState(false);
@@ -223,6 +300,17 @@ export default function RoomChat() {
   const [friendTag, setFriendTag] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [homePanel, setHomePanel] = useState<"" | "room" | "dm" | "profile">("room");
+  const [recentRooms, setRecentRooms] = useState<RecentRoom[]>([]);
+  const [roomPassword, setRoomPassword] = useState("");
+  const [roomLocked, setRoomLocked] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [onlineOpen, setOnlineOpen] = useState(false);
+  const [lockPanelOpen, setLockPanelOpen] = useState(false);
+  const [lockCurrent, setLockCurrent] = useState("");
+  const [lockNew, setLockNew] = useState("");
+  const [lightbox, setLightbox] = useState("");
 
   const aiName = aiAccount?.name || DEFAULT_AI_NAME;
   const scrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -260,6 +348,11 @@ export default function RoomChat() {
     anonSessionRef.current =
       sessionStorage.getItem("muse-anon-session") || crypto.randomUUID();
     sessionStorage.setItem("muse-anon-session", anonSessionRef.current);
+    const savedTheme = localStorage.getItem("muse-chat-theme");
+    const initialTheme = savedTheme === "light" ? "light" : "dark";
+    setTheme(initialTheme);
+    document.documentElement.dataset.theme = initialTheme;
+    setRecentRooms(loadRecentRooms());
   }, []);
 
   useEffect(() => {
@@ -290,9 +383,6 @@ export default function RoomChat() {
     };
   }, []);
 
-  useEffect(() => {
-    setAiState(aiAccount?.apiKey || serverAiReady ? "ready" : "off");
-  }, [aiAccount?.apiKey, serverAiReady]);
 
   useEffect(() => {
     for (const el of Object.values(scrollRefs.current)) {
@@ -357,7 +447,7 @@ export default function RoomChat() {
               `Profil tersimpan lokal, tapi gagal ke Supabase: ${error.message}. Pastikan SQL terbaru di supabase/schema.sql sudah dijalankan.`,
             );
           } else {
-            setStatus(`Profil @${username} tersimpan. Foto profil tampil di room biasa, tidak di chat anonymous.`);
+            setStatus(`Profil @${username} tersimpan.`);
           }
         }
       } else {
@@ -380,7 +470,7 @@ export default function RoomChat() {
     try {
       const avatarData = await resizeAvatarFile(file);
       setProfileDraft((prev) => ({ ...prev, avatarData }));
-      setStatus("Foto profil siap, klik Simpan profil untuk menerapkannya.");
+      setStatus("Foto siap. Klik Simpan profil.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Gagal membaca foto profil.");
     }
@@ -424,17 +514,65 @@ export default function RoomChat() {
 
   // --- Masuk/keluar room generik (room biasa, anonymous, DM) ---
   const joinSpecificRoom = useCallback(
-    async (code: string, kind: RoomKind, title: string, displayName: string) => {
+    async (
+      code: string,
+      kind: RoomKind,
+      title: string,
+      displayName: string,
+      password = "",
+    ) => {
+      let locked = false;
       if (supabaseReady) {
         const supabase = getSupabase();
         if (!supabase) throw new Error("Supabase belum terkonfigurasi.");
-        const { error } = await supabase
+        // Cek room + status kunci. Kolom password_salt hanya ada setelah
+        // SQL terbaru dijalankan; bila belum, jatuh ke cara lama.
+        const { data: existing, error: readError } = await supabase
           .from("cs_rooms")
-          .upsert({ code, name: title }, { onConflict: "code" });
-        if (error) {
-          throw new Error(
-            `${error.message}. Pastikan SQL terbaru di supabase/schema.sql sudah dijalankan di Supabase SQL Editor.`,
-          );
+          .select("code, password_salt")
+          .eq("code", code)
+          .maybeSingle();
+        if (readError) {
+          const { error } = await supabase
+            .from("cs_rooms")
+            .upsert({ code, name: title }, { onConflict: "code" });
+          if (error) {
+            throw new Error(
+              `${error.message}. Pastikan SQL terbaru di supabase/schema.sql sudah dijalankan di Supabase SQL Editor.`,
+            );
+          }
+        } else if (!existing) {
+          // Room baru: kata sandi yang diisi langsung jadi kunci room.
+          const salt = password ? makeSalt() : null;
+          const hash = password && salt ? await hashRoomPassword(salt, password) : null;
+          const { error } = await supabase.from("cs_rooms").insert({
+            code,
+            name: title,
+            password_hash: hash,
+            password_salt: salt,
+          });
+          if (error) {
+            throw new Error(
+              `${error.message}. Pastikan SQL terbaru di supabase/schema.sql sudah dijalankan di Supabase SQL Editor.`,
+            );
+          }
+          locked = Boolean(hash);
+        } else if (existing.password_salt) {
+          locked = true;
+          if (!password) {
+            throw new Error(`Room ${code} terkunci. Isi kata sandi room untuk masuk.`);
+          }
+          const attempt = await hashRoomPassword(existing.password_salt, password);
+          const { data: ok, error } = await supabase.rpc("cs_verify_room_password", {
+            p_code: code,
+            p_hash: attempt,
+          });
+          if (error) {
+            throw new Error(
+              `Gagal memeriksa kata sandi: ${error.message}. Jalankan SQL terbaru di supabase/schema.sql.`,
+            );
+          }
+          if (!ok) throw new Error("Kata sandi room salah.");
         }
         // Pembersihan 12 jam dari sisi klien untuk room ini.
         const cutoff = new Date(Date.now() - MESSAGE_TTL_MS).toISOString();
@@ -444,18 +582,126 @@ export default function RoomChat() {
           .eq("room_code", code)
           .lt("created_at", cutoff)
           .then(() => undefined);
+      } else if (kind === "room") {
+        // Demo lokal: kunci disimpan sebagai hash+salt di browser ini.
+        const existingLock = loadDemoLock(code);
+        const knownRoom = loadDemoMessages(code).length > 0 || Boolean(existingLock);
+        if (existingLock) {
+          locked = true;
+          if (!password) {
+            throw new Error(`Room ${code} terkunci. Isi kata sandi room untuk masuk.`);
+          }
+          const attempt = await hashRoomPassword(existingLock.salt, password);
+          if (attempt !== existingLock.hash) throw new Error("Kata sandi room salah.");
+        } else if (password && !knownRoom) {
+          const salt = makeSalt();
+          const hash = await hashRoomPassword(salt, password);
+          localStorage.setItem(demoLockKey(code), JSON.stringify({ hash, salt }));
+          locked = true;
+        }
       }
       readMarkedRef.current = new Set();
       setRoomKind(kind);
       setRoomTitle(title);
       setJoinedName(displayName);
       setJoinedRoom(code);
+      setRoomLocked(kind === "room" ? locked : false);
+      setMenuOpen(false);
+      setOnlineOpen(false);
+      setLockPanelOpen(false);
       setMessages(supabaseReady ? [] : loadDemoMessages(code));
       setOnline([]);
       setTypingNames([]);
+      if (kind === "room") {
+        const next = [
+          { code, locked, at: Date.now() },
+          ...loadRecentRooms().filter((room) => room.code !== code),
+        ].slice(0, 8);
+        localStorage.setItem("muse-recent-rooms", JSON.stringify(next));
+        setRecentRooms(next);
+      }
     },
     [supabaseReady],
   );
+
+  // Atur / ganti / hapus kunci room dari dalam room (menu ⋮).
+  async function applyLockSetting(removeLock: boolean) {
+    if (!joinedRoom || roomKind !== "room") return;
+    if (!removeLock && lockNew.trim().length < 4) {
+      setStatus("Kata sandi room minimal 4 karakter.");
+      return;
+    }
+    if (roomLocked && !lockCurrent) {
+      setStatus("Isi kata sandi room saat ini dulu.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const newSalt = removeLock ? null : makeSalt();
+      const newHash =
+        !removeLock && newSalt ? await hashRoomPassword(newSalt, lockNew.trim()) : null;
+      if (supabaseReady) {
+        const supabase = getSupabase();
+        if (!supabase) return;
+        let currentHash: string | null = null;
+        if (roomLocked) {
+          const { data: room } = await supabase
+            .from("cs_rooms")
+            .select("password_salt")
+            .eq("code", joinedRoom)
+            .maybeSingle();
+          if (!room?.password_salt) throw new Error("Data kunci room tidak ditemukan.");
+          currentHash = await hashRoomPassword(room.password_salt, lockCurrent);
+        }
+        const { data: ok, error } = await supabase.rpc("cs_set_room_lock", {
+          p_code: joinedRoom,
+          p_current_hash: currentHash,
+          p_new_hash: newHash,
+          p_new_salt: newSalt,
+        });
+        if (error) {
+          throw new Error(
+            `Gagal mengatur kunci: ${error.message}. Jalankan SQL terbaru di supabase/schema.sql.`,
+          );
+        }
+        if (!ok) throw new Error("Kata sandi room saat ini salah.");
+      } else {
+        const existingLock = loadDemoLock(joinedRoom);
+        if (existingLock) {
+          const attempt = await hashRoomPassword(existingLock.salt, lockCurrent);
+          if (attempt !== existingLock.hash) throw new Error("Kata sandi room saat ini salah.");
+        }
+        if (removeLock) localStorage.removeItem(demoLockKey(joinedRoom));
+        else if (newHash && newSalt) {
+          localStorage.setItem(
+            demoLockKey(joinedRoom),
+            JSON.stringify({ hash: newHash, salt: newSalt }),
+          );
+        }
+      }
+      setRoomLocked(!removeLock);
+      setLockCurrent("");
+      setLockNew("");
+      setLockPanelOpen(false);
+      const next = loadRecentRooms().map((room) =>
+        room.code === joinedRoom ? { ...room, locked: !removeLock } : room,
+      );
+      localStorage.setItem("muse-recent-rooms", JSON.stringify(next));
+      setRecentRooms(next);
+      setStatus(removeLock ? "Kunci room dibuka." : "Room terkunci. Bagikan kata sandinya hanya ke orang yang boleh masuk.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal mengatur kunci room.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("muse-chat-theme", next);
+  }
 
   async function joinRoom(event: FormEvent) {
     event.preventDefault();
@@ -464,12 +710,31 @@ export default function RoomChat() {
     setBusy(true);
     setStatus("");
     try {
-      await joinSpecificRoom(code, "room", `Room ${code}`, name);
+      await joinSpecificRoom(code, "room", `Room ${code}`, name, roomPassword);
+      setRoomPassword("");
       localStorage.setItem("cs-muse-room-name", name);
       setAccountName(name);
       setRoomCode(code);
       window.history.replaceState(null, "", `?room=${encodeURIComponent(code)}`);
     } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal masuk room.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinRecentRoom(code: string) {
+    setRoomCode(code);
+    setHomePanel("room");
+    const name = (profile.displayName || accountName).trim() || "Akun 1";
+    setBusy(true);
+    setStatus("");
+    try {
+      await joinSpecificRoom(code, "room", `Room ${code}`, name, roomPassword);
+      setRoomPassword("");
+      window.history.replaceState(null, "", `?room=${encodeURIComponent(code)}`);
+    } catch (error) {
+      // Terkunci / salah kata sandi: buka formulir agar kata sandi bisa diisi.
       setStatus(error instanceof Error ? error.message : "Gagal masuk room.");
     } finally {
       setBusy(false);
@@ -495,6 +760,10 @@ export default function RoomChat() {
     setCrossCountry(false);
     setJoinedRoom("");
     setJoinedName("");
+    setRoomLocked(false);
+    setMenuOpen(false);
+    setOnlineOpen(false);
+    setLockPanelOpen(false);
     setMessages([]);
     setOnline([]);
     setTypingNames([]);
@@ -513,9 +782,7 @@ export default function RoomChat() {
       await joinSpecificRoom(code, "anon", "Chat Anonymous (demo lokal)", "Orang Asing 1");
       setAnonState("matched");
       setAnonPartnerCountry(myCountry);
-      setStatus(
-        "Mode demo lokal: panel Akun 1 dan Akun 2 berperan sebagai dua orang asing. Untuk pasangan acak sungguhan antar perangkat, aktifkan Supabase.",
-      );
+setStatus("Demo lokal: dua panel jadi dua orang asing.");
       return;
     }
     const supabase = getSupabase();
@@ -574,9 +841,7 @@ export default function RoomChat() {
       setCrossCountry(partner.country_code !== myCountry);
       setAnonState("matched");
       await joinSpecificRoom(code, "anon", "Chat Anonymous", "Orang Asing");
-      setStatus(
-        `Terhubung dengan orang asing ${flagEmoji(partner.country_code)} ${countryName(partner.country_code)}. Foto profil dan nama tidak ditampilkan.`,
-      );
+setStatus(`Terhubung ${flagEmoji(partner.country_code)} ${countryName(partner.country_code)}.`);
       return true;
     };
 
@@ -601,7 +866,7 @@ export default function RoomChat() {
         );
         return;
       }
-      setStatus("Mencari pasangan anonymous yang online...");
+      setStatus("Mencari pasangan...");
       if (anonPollRef.current) clearInterval(anonPollRef.current);
       anonPollRef.current = setInterval(async () => {
         // Segarkan heartbeat + cek apakah sudah dipasangkan orang lain.
@@ -619,9 +884,7 @@ export default function RoomChat() {
           setCrossCountry((mine.partner_country || "XX") !== myCountry);
           setAnonState("matched");
           await joinSpecificRoom(mine.room_code, "anon", "Chat Anonymous", "Orang Asing");
-          setStatus(
-            `Terhubung dengan orang asing ${flagEmoji(mine.partner_country || "XX")} ${countryName(mine.partner_country || "XX")}. Foto profil dan nama tidak ditampilkan.`,
-          );
+setStatus(`Terhubung ${flagEmoji(mine.partner_country || "XX")} ${countryName(mine.partner_country || "XX")}.`);
           return;
         }
         await supabase
@@ -654,7 +917,7 @@ export default function RoomChat() {
   async function startDm(rawUsername: string) {
     const target = cleanUsername(rawUsername);
     if (!profile.username) {
-      setStatus("Buat profil dengan username dulu di formulir profil, baru bisa chat pribadi.");
+      setStatus("Buat profil dulu, baru bisa chat pribadi.");
       return;
     }
     if (target.length < 3) {
@@ -692,7 +955,7 @@ export default function RoomChat() {
         `Chat pribadi dengan @${target}`,
         profile.displayName || profile.username,
       );
-      setStatus(`Chat pribadi dengan @${target}. Pesan tetap dibersihkan setelah 12 jam, gunakan Backup bila perlu.`);
+      setStatus("");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Gagal membuka chat pribadi.");
     } finally {
@@ -708,15 +971,29 @@ export default function RoomChat() {
     let cancelled = false;
 
     async function loadHistory() {
-      const { data, error } = await supabase!
+      const columns =
+        "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, image_data, reactions, read_by, created_at";
+      let { data, error } = await supabase!
         .from("cs_room_messages")
-        .select(
-          "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, reactions, read_by, created_at",
-        )
+        .select(columns)
         .eq("room_code", joinedRoom)
         .gte("created_at", new Date(Date.now() - MESSAGE_TTL_MS).toISOString())
         .order("created_at", { ascending: true })
         .limit(200);
+      if (error) {
+        // SQL foto belum dijalankan: muat tanpa kolom image_data.
+        const legacy = await supabase!
+          .from("cs_room_messages")
+          .select(
+            "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, reactions, read_by, created_at",
+          )
+          .eq("room_code", joinedRoom)
+          .gte("created_at", new Date(Date.now() - MESSAGE_TTL_MS).toISOString())
+          .order("created_at", { ascending: true })
+          .limit(200);
+        data = legacy.data as typeof data;
+        error = legacy.error;
+      }
       if (cancelled) return;
       if (error) {
         setStatus(
@@ -891,14 +1168,17 @@ export default function RoomChat() {
             kind: extra?.kind || "text",
             audio_data: extra?.audio_data || null,
             audio_duration: extra?.audio_duration || 0,
+            image_data: extra?.image_data || null,
           })
           .select(
-            "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, reactions, read_by, created_at",
+            "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, image_data, reactions, read_by, created_at",
           )
           .single();
         if (error) {
           setStatus(
-            `Gagal mengirim pesan: ${error.message}. Bila soal kolom/tabel, jalankan SQL terbaru di supabase/schema.sql.`,
+            extra?.kind === "photo"
+              ? "Foto gagal terkirim. Jalankan SQL terbaru di supabase/schema.sql dulu."
+              : `Gagal mengirim pesan: ${error.message}`,
           );
           return null;
         }
@@ -914,6 +1194,7 @@ export default function RoomChat() {
         kind: extra?.kind || "text",
         audio_data: extra?.audio_data || null,
         audio_duration: extra?.audio_duration || 0,
+        image_data: extra?.image_data || null,
         reactions: {},
         read_by: [],
         created_at: new Date().toISOString(),
@@ -936,7 +1217,12 @@ export default function RoomChat() {
           message.sender_name === account.name || message.sender_name === DEFAULT_AI_NAME
             ? ("assistant" as const)
             : ("user" as const),
-        content: message.kind === "voice" ? "(pesan suara)" : message.body,
+        content:
+          message.kind === "voice"
+            ? "(pesan suara)"
+            : message.kind === "photo"
+              ? "(foto)"
+              : message.body,
         name: message.sender_name,
       }));
 
@@ -944,7 +1230,6 @@ export default function RoomChat() {
         setAiTyping(true);
         try {
           const { reply } = await callAiFromBrowser(account, question, history);
-          setAiState("ready");
           await postMessage(account.name, reply);
         } catch (error) {
           setStatus(error instanceof Error ? error.message : "AI gagal menjawab.");
@@ -955,9 +1240,8 @@ export default function RoomChat() {
       }
 
       if (!serverAiReady) {
-        setAiState("off");
         setStatus(
-          "AI belum dikonfigurasi di browser ini, jadi belum bisa menjawab. Buka halaman Admin AI (/admin) untuk mengisi nama AI dan API key, lalu coba lagi.",
+          "AI belum tersedia saat ini.",
         );
         return;
       }
@@ -978,15 +1262,14 @@ export default function RoomChat() {
           if (data && data.configured === false) setServerAiReady(false);
           setStatus(
             data?.error ||
-              "AI tidak bisa dihubungi. Isi API key lewat halaman Admin AI (/admin), atau periksa env server AI_API_KEY di Vercel.",
+              "AI tidak bisa dihubungi. Coba lagi nanti.",
           );
           return;
         }
-        setAiState("ready");
         await postMessage(account.name, data.reply.slice(0, 1000));
       } catch {
         setStatus(
-          "AI tidak bisa dihubungi. Isi API key lewat halaman Admin AI (/admin), atau periksa env server AI_API_KEY di Vercel.",
+          "AI tidak bisa dihubungi. Coba lagi nanti.",
         );
       } finally {
         setAiTyping(false);
@@ -1018,21 +1301,6 @@ export default function RoomChat() {
     }
     const question = aiQuestionFrom(body);
     if (question) void askAi(question);
-  }
-
-  async function askAiFromDraft() {
-    const body = draft.trim();
-    if (!body) {
-      setStatus('Tulis pertanyaanmu dulu, lalu klik Tanya AI — atau tulis "@ai pertanyaanmu" lalu Kirim.');
-      return;
-    }
-    setDraft("");
-    const sent = await postMessage(joinedName, body);
-    if (!sent) {
-      setDraft(body);
-      return;
-    }
-    void askAi(aiQuestionFrom(body) || body);
   }
 
   async function sendDemoMessage(account: DemoAccount, forceAi = false) {
@@ -1115,6 +1383,22 @@ export default function RoomChat() {
     }
   }
 
+  async function sendPhoto(file: File | null, senderName: string, caption: string) {
+    if (!file || !joinedRoom) return;
+    setBusy(true);
+    try {
+      const imageData = await compressPhotoFile(file);
+      await postMessage(senderName, caption.trim() || "📷 Foto", {
+        kind: "photo",
+        image_data: imageData,
+      });
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Foto gagal terkirim.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function toggleReaction(message: RoomMessage, emoji: string, viewerName: string) {
     const reactions = { ...(message.reactions || {}) };
     const names = reactions[emoji] || [];
@@ -1133,13 +1417,14 @@ export default function RoomChat() {
       kind: roomKind,
       title: roomTitle,
       exportedAt: new Date().toISOString(),
-      note: "Backup riwayat chat Muse Chat Room. Pesan suara disertakan sebagai data URL audio.",
+      note: "Backup riwayat chat Muse Chat Room. Suara dan foto disertakan sebagai data URL.",
       messages: messages.map((message) => ({
         sender: message.sender_name,
         username: message.sender_username || "",
         body: message.body,
         kind: message.kind || "text",
         audioData: message.audio_data || null,
+        imageData: message.image_data || null,
         audioDurationSeconds: message.audio_duration || 0,
         reactions: message.reactions || {},
         readBy: message.read_by || [],
@@ -1153,7 +1438,7 @@ export default function RoomChat() {
     link.download = `backup-chat-${joinedRoom}-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
-    setStatus("Backup riwayat chat terunduh sebagai file JSON.");
+    setStatus("Backup terunduh.");
   }
 
   function clearDemoRoom() {
@@ -1166,7 +1451,7 @@ export default function RoomChat() {
     if (!roomLink) return;
     try {
       await navigator.clipboard.writeText(roomLink);
-      setStatus("Link room disalin. Kirim ke akun lain, lalu masuk dengan kode room yang sama.");
+      setStatus("Link room disalin.");
     } catch {
       setStatus(`Salin link ini manual: ${roomLink}`);
     }
@@ -1174,16 +1459,11 @@ export default function RoomChat() {
 
   async function shareUsernameInAnon() {
     if (!profile.username) {
-      setStatus("Buat profil dengan username dulu agar bisa dibagikan ke pasangan anonymous.");
+      setStatus("Buat profil dulu.");
       return;
     }
     await postMessage(joinedName, `Username saya @${profile.username}, tag saya untuk chat pribadi ya.`);
   }
-
-  const aiBadge =
-    aiState === "ready"
-      ? `${aiName} aktif${aiAccount?.model ? ` • ${aiAccount.model}` : ""}`
-      : `${aiName} belum dikonfigurasi`;
 
   function avatarFor(message: RoomMessage, isAi: boolean) {
     if (anonymous) {
@@ -1239,11 +1519,7 @@ export default function RoomChat() {
         {messages.length === 0 ? (
           <div className="room-empty">
             <strong>Belum ada pesan</strong>
-            <p>
-              {anonymous
-                ? "Sapa pasangan anonymous-mu. Nama dan foto profil tidak ditampilkan di sini."
-                : "Kirim pesan pertama, misalnya “Halo, ini Akun 1”. Panggil AI dengan menulis “@ai halo”."}
-            </p>
+            <p>{anonymous ? "Sapa pasanganmu. Nama & foto disembunyikan." : "Kirim pesan pertama."}</p>
           </div>
         ) : (
           messages.map((message) => {
@@ -1275,10 +1551,24 @@ export default function RoomChat() {
                         {!anonymous && message.sender_username ? (
                           <span className="username-tag">@{message.sender_username}</span>
                         ) : null}
-                        {isAi ? <em className="ai-tag">AI agent</em> : null}
-                      </strong>
+                                              </strong>
                     ) : null}
-                    {message.kind === "voice" && message.audio_data ? (
+                    {message.kind === "photo" && message.image_data ? (
+                      <span className="photo-message">
+                        <button
+                          type="button"
+                          className="photo-thumb"
+                          aria-label="Lihat foto lebih besar"
+                          onClick={() => setLightbox(message.image_data || "")}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={message.image_data} alt="Foto terkirim" loading="lazy" />
+                        </button>
+                        {message.body && message.body !== "📷 Foto" ? (
+                          <p>{renderBody(message.body)}</p>
+                        ) : null}
+                      </span>
+                    ) : message.kind === "voice" && message.audio_data ? (
                       <span className="voice-message">
                         <span aria-hidden="true">🎤</span>
                         <audio controls preload="metadata" src={message.audio_data} />
@@ -1369,10 +1659,7 @@ export default function RoomChat() {
               AI
             </span>
             <div className="room-bubble ai typing-bubble-wrap">
-              <strong>
-                {aiName}
-                <em className="ai-tag">AI agent</em>
-              </strong>
+              <strong>{aiName}</strong>
               <span className="typing-dots" aria-label={`${aiName} sedang mengetik`}>
                 <i />
                 <i />
@@ -1390,83 +1677,75 @@ export default function RoomChat() {
     onChange: (value: string) => void,
     onSubmit: (event: FormEvent) => void,
     senderName: string,
-    onAskAi: () => void,
     placeholder: string,
   ) {
+    const hasText = value.trim().length > 0;
     return (
       <div className="composer-wrap">
         {showEmoji ? (
           <div className="emoji-picker" role="listbox" aria-label="Pilih emoji">
             {EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => onChange(`${value}${emoji}`)}
-              >
+              <button key={emoji} type="button" onClick={() => onChange(`${value}${emoji}`)}>
                 {emoji}
               </button>
             ))}
           </div>
         ) : null}
-        <form className="room-composer tg-composer" onSubmit={onSubmit}>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Emoji"
-            onClick={() => setShowEmoji((prev) => !prev)}
-          >
-            😊
-          </button>
-          <input
-            value={value}
-            onChange={(event) => {
-              onChange(event.target.value);
-              notifyTyping();
-            }}
-            placeholder={placeholder}
-            maxLength={1000}
-          />
-          <button
-            type="button"
-            className={recording ? "icon-btn recording" : "icon-btn"}
-            aria-label={recording ? "Berhenti merekam dan kirim suara" : "Rekam pesan suara"}
-            title={
-              recording
-                ? `Merekam ${recordSeconds} dtk, klik untuk kirim`
-                : `Rekam pesan suara (maks ${MAX_VOICE_SECONDS} dtk)`
-            }
-            onClick={() => void toggleRecording(senderName)}
-          >
-            {recording ? `⏹ ${recordSeconds}` : "🎤"}
-          </button>
-          <button type="button" className="ghost-btn ai-btn" onClick={onAskAi} disabled={aiTyping}>
-            Tanya AI
-          </button>
-          <button type="submit" className="primary-btn send-btn" disabled={!value.trim()} aria-label="Kirim">
-            ➤
-          </button>
+        <form className="wa-composer" onSubmit={onSubmit}>
+          <div className="wa-input-pill">
+            <button
+              type="button"
+              className="wa-icon-btn"
+              aria-label="Emoji"
+              onClick={() => setShowEmoji((prev) => !prev)}
+            >
+              😊
+            </button>
+            <input
+              value={value}
+              onChange={(event) => {
+                onChange(event.target.value);
+                notifyTyping();
+              }}
+              placeholder={placeholder}
+              maxLength={1000}
+              enterKeyHint="send"
+            />
+            <label className="wa-icon-btn" aria-label="Kirim foto" title="Kirim foto">
+              📎
+              <input
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0] || null;
+                  event.target.value = "";
+                  void sendPhoto(file, senderName, value).then(() => onChange(""));
+                }}
+              />
+            </label>
+          </div>
+          {hasText ? (
+            <button type="submit" className="wa-send-btn" aria-label="Kirim">
+              ➤
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={recording ? "wa-send-btn recording" : "wa-send-btn"}
+              aria-label={recording ? "Berhenti merekam dan kirim suara" : "Rekam pesan suara"}
+              title={
+                recording
+                  ? `Merekam ${recordSeconds} dtk, klik untuk kirim`
+                  : `Rekam pesan suara (maks ${MAX_VOICE_SECONDS} dtk)`
+              }
+              onClick={() => void toggleRecording(senderName)}
+            >
+              {recording ? `⏹${recordSeconds}` : "🎤"}
+            </button>
+          )}
         </form>
       </div>
-    );
-  }
-
-  function aiHint() {
-    if (aiState === "ready") {
-      return (
-        <p className="hint">
-          {aiName} ikut di room ini. Panggil dengan menulis <strong>@ai</strong> di pesan, atau
-          tulis pertanyaan lalu klik <strong>Tanya AI</strong>.
-        </p>
-      );
-    }
-    return (
-      <p className="hint">
-        {aiName} belum dikonfigurasi di browser ini, jadi belum bisa menjawab. Buka{" "}
-        <Link href="/admin">
-          <strong>halaman Admin AI</strong>
-        </Link>{" "}
-        untuk mengisi nama AI dan API key, lalu kembali ke room ini.
-      </p>
     );
   }
 
@@ -1538,330 +1817,405 @@ export default function RoomChat() {
               </option>
             ))}
           </select>
-          <span className="hint">
-            Terdeteksi dari zona waktu/bahasa browser, hanya negara, bukan lokasi presisi. Bisa
-            diganti manual.
-          </span>
+          <span className="hint">Hanya negara, bukan lokasi presisi.</span>
         </label>
         <button type="submit" className="primary-btn" disabled={busy}>
           Simpan profil
         </button>
-        <p className="hint">
-          Foto profil dan @username tampil di room biasa dan chat pribadi. Di chat anonymous foto
-          profil <strong>tidak</strong> ditampilkan. Ini akun sederhana tanpa kata sandi, bukan
-          pengganti login aman.
-        </p>
+        <p className="hint">Foto & @username tampil di room dan chat pribadi, disembunyikan di anonymous.</p>
       </form>
     );
   }
 
-  return (
-    <main className="app-shell room-shell">
-      <header className="topbar room-topbar">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8Z" />
-            </svg>
-          </div>
-          <div>
-            <h1>Muse Chat Room</h1>
-            <p>Room chat, anonymous acak, chat pribadi, dan AI agent dalam 1 web</p>
-          </div>
-        </div>
-        <div className="room-head-actions">
-          <span className={supabaseReady ? "room-mode on" : "room-mode off"}>
-            {supabaseReady ? "Supabase Realtime" : "Demo lokal"}
-          </span>
-          <span className={aiState === "ready" ? "room-mode on" : "room-mode off"}>{aiBadge}</span>
-          <Link className="room-back-link" href="/admin">
-            Admin AI
-          </Link>
-        </div>
-      </header>
+  const chatStatus = typingNames.length
+    ? `${typingNames.join(", ")} mengetik...`
+    : anonymous
+      ? anonPartnerCountry
+        ? `${flagEmoji(anonPartnerCountry)} ${countryName(anonPartnerCountry)}`
+        : "Anonymous"
+      : online.length
+        ? `${online.length} online`
+        : "Menghubungkan...";
 
+  const themeButton = (
+    <button
+      type="button"
+      className="wa-head-btn"
+      aria-label={theme === "dark" ? "Mode terang" : "Mode gelap"}
+      title={theme === "dark" ? "Mode terang" : "Mode gelap"}
+      onClick={toggleTheme}
+    >
+      {theme === "dark" ? "☀️" : "🌙"}
+    </button>
+  );
+
+  const lockPanel = lockPanelOpen && roomKind === "room" ? (
+    <div className="wa-lock-panel">
+      <strong>{roomLocked ? "🔒 Room terkunci" : "🔓 Kunci room ini"}</strong>
+      {roomLocked ? (
+        <input
+          type="password"
+          value={lockCurrent}
+          onChange={(event) => setLockCurrent(event.target.value)}
+          placeholder="Kata sandi saat ini"
+          maxLength={64}
+        />
+      ) : null}
+      <input
+        type="password"
+        value={lockNew}
+        onChange={(event) => setLockNew(event.target.value)}
+        placeholder={roomLocked ? "Kata sandi baru" : "Buat kata sandi room (min. 4)"}
+        maxLength={64}
+      />
+      <div className="wa-lock-actions">
+        <button type="button" className="primary-btn" disabled={busy} onClick={() => void applyLockSetting(false)}>
+          {roomLocked ? "Ganti kata sandi" : "Kunci room"}
+        </button>
+        {roomLocked ? (
+          <button type="button" className="ghost-btn danger-btn" disabled={busy} onClick={() => void applyLockSetting(true)}>
+            Hapus kunci
+          </button>
+        ) : null}
+        <button type="button" className="ghost-btn" onClick={() => setLockPanelOpen(false)}>
+          Batal
+        </button>
+      </div>
+      <p className="hint">Penghalang masuk lewat aplikasi, bukan enkripsi end-to-end.</p>
+    </div>
+  ) : null;
+
+  const chatMenu = menuOpen ? (
+    <div className="wa-menu" role="menu">
+      {supabaseReady && !anonymous ? (
+        <button type="button" onClick={() => { setOnlineOpen((prev) => !prev); setMenuOpen(false); }}>
+          👥 Online ({online.length})
+        </button>
+      ) : null}
+      {roomKind === "room" ? (
+        <button type="button" onClick={() => { setMenuOpen(false); void copyRoomLink(); }}>
+          🔗 Salin link room
+        </button>
+      ) : null}
+      {roomKind === "room" ? (
+        <button type="button" onClick={() => { setMenuOpen(false); setLockPanelOpen(true); }}>
+          {roomLocked ? "🔒 Atur kunci room" : "🔓 Kunci room"}
+        </button>
+      ) : null}
+      {anonymous ? (
+        <button type="button" onClick={() => { setMenuOpen(false); void shareUsernameInAnon(); }}>
+          🏷️ Bagikan @username saya
+        </button>
+      ) : null}
+      {anonymous ? (
+        <button type="button" onClick={() => { setMenuOpen(false); void skipAnonymous(); }}>
+          ⏭️ Cari pasangan lain
+        </button>
+      ) : null}
+      <button type="button" onClick={() => { setMenuOpen(false); backupChat(); }}>
+        ⬇ Backup chat
+      </button>
+      {!supabaseReady ? (
+        <button type="button" onClick={() => { setMenuOpen(false); clearDemoRoom(); }}>
+          🧹 Bersihkan pesan
+        </button>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => {
+          setMenuOpen(false);
+          if (anonymous) void stopAnonymous();
+          else leaveRoom();
+        }}
+      >
+        🚪 {anonymous ? "Berhenti" : "Keluar room"}
+      </button>
+    </div>
+  ) : null;
+
+  const onlinePanel = onlineOpen && supabaseReady && !anonymous ? (
+    <div className="wa-online-panel">
+      <strong>Online sekarang</strong>
+      <ul className="online-list">
+        {(online.length > 0
+          ? online
+          : [{ name: joinedName, username: profile.username, country: profile.countryCode, anonymous }]
+        ).map((entry, index) => (
+          <li key={`${entry.name}-${entry.username}-${index}`}>
+            <span className="avatar room-avatar small" style={{ background: colorFor(entry.name) }}>
+              {initials(entry.name)}
+            </span>
+            <span className="online-name">
+              {entry.name}
+              {entry.name === joinedName ? " (kamu)" : ""} {flagEmoji(entry.country)}
+              {entry.username ? <span className="username-tag">@{entry.username}</span> : null}
+            </span>
+            {entry.username && entry.username !== profile.username ? (
+              <button
+                type="button"
+                className="mini-btn"
+                title={`Chat pribadi dengan @${entry.username}`}
+                onClick={() => void startDm(entry.username)}
+              >
+                💬
+              </button>
+            ) : null}
+            <span className="dot-online" aria-hidden="true" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  ) : null;
+
+  function homeRow(
+    icon: string,
+    title: string,
+    subtitle: string,
+    onClick: () => void,
+    active = false,
+  ) {
+    return (
+      <button type="button" className={active ? "wa-row active" : "wa-row"} onClick={onClick}>
+        <span className="wa-row-icon" aria-hidden="true">{icon}</span>
+        <span className="wa-row-text">
+          <strong>{title}</strong>
+          <small>{subtitle}</small>
+        </span>
+        <span className="wa-row-chevron" aria-hidden="true">›</span>
+      </button>
+    );
+  }
+
+  return (
+    <main className={joinedRoom ? "wa-shell in-chat" : "wa-shell"}>
       {status ? (
-        <div className="notice" role="status">
+        <div className="wa-toast" role="status" onClick={() => setStatus("")}>
           {status}
         </div>
       ) : null}
 
-      {crossCountry && anonymous ? (
+      {crossCountry && anonymous && joinedRoom ? (
         <div className="cross-country-banner" role="status">
           <span className="flag-wave">{flagEmoji(profile.countryCode)}</span>
           <strong>
-            Terhubung lintas negara! Kamu dari {countryName(profile.countryCode)}, pasanganmu dari{" "}
-            {countryName(anonPartnerCountry)}.
+            Lintas negara! {countryName(profile.countryCode)} ↔ {countryName(anonPartnerCountry)}
           </strong>
           <span className="flag-wave delay">{flagEmoji(anonPartnerCountry)}</span>
-          <span className="confetti" aria-hidden="true">
-            🎉✨🌏✨🎉
-          </span>
         </div>
       ) : null}
 
       {!joinedRoom ? (
-        <div className="join-grid">
-          <section className="room-join card join-card">
-            <h2>Masuk room chat</h2>
-            <p className="hint">
-              {supabaseReady
-                ? "Mode Supabase aktif: akun lain bisa masuk dari perangkat atau browser berbeda, cukup pakai kode room yang sama. Pesan muncul real-time dan dibersihkan setelah 12 jam."
-                : "Mode demo lokal: dua panel Akun 1 dan Akun 2 berdampingan di browser ini. Untuk beda perangkat, isi env Supabase dan jalankan SQL terbaru."}
-            </p>
-            {aiHint()}
-            <form onSubmit={joinRoom} className="room-join-form">
-              <label>
-                Nama akun
-                <input
-                  value={accountName}
-                  onChange={(event) => setAccountName(event.target.value)}
-                  placeholder="Akun 1"
-                  maxLength={40}
-                />
-              </label>
-              <label>
-                Kode room
-                <span className="room-code-row">
-                  <input
-                    value={roomCode}
-                    onChange={(event) => setRoomCode(cleanRoomCode(event.target.value))}
-                    placeholder="MUSE01"
-                    maxLength={24}
-                  />
-                  <button type="button" className="ghost-btn" onClick={() => setRoomCode(makeRoomCode())}>
-                    Acak
-                  </button>
+        <div className="wa-home">
+          <section className="wa-home-main">
+            <header className="wa-appbar">
+              {profile.avatarData ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img className="avatar avatar-photo" src={profile.avatarData} alt="" />
+              ) : (
+                <span className="avatar" style={{ background: colorFor(myDisplayName) }}>
+                  {initials(myDisplayName)}
                 </span>
-              </label>
-              <button type="submit" className="primary-btn room-join-btn" disabled={busy}>
-                {busy ? "Masuk..." : "Buat / masuk room"}
-              </button>
-            </form>
+              )}
+              <div className="wa-appbar-title">
+                <h1>Muse Chat</h1>
+                <p>
+                  {profile.username
+                    ? `@${profile.username} ${flagEmoji(profile.countryCode)}`
+                    : "Atur profilmu"}
+                </p>
+              </div>
+              {themeButton}
+            </header>
 
-            <div className="join-actions">
-              <h3>🎭 Chat anonymous acak</h3>
-              <p className="hint">
-                Dipasangkan acak dengan pengguna lain yang online. Tanpa nama dan foto profil,
-                hanya bendera negara {flagEmoji(profile.countryCode)} {countryName(profile.countryCode)}.
-              </p>
+            <nav className="wa-list" aria-label="Menu chat">
+              {recentRooms.map((room) => (
+                <div key={room.code}>
+                  {homeRow(
+                    room.locked ? "🔒" : "#",
+                    `Room ${room.code}`,
+                    room.locked ? "Terkunci • ketuk untuk masuk" : "Ketuk untuk masuk lagi",
+                    () => void joinRecentRoom(room.code),
+                  )}
+                </div>
+              ))}
+              {homeRow("💬", "Room chat", "Kode sama = room sama", () =>
+                setHomePanel(homePanel === "room" ? "" : "room"),
+                homePanel === "room",
+              )}
               {anonState === "searching" ? (
-                <div className="searching-box">
-                  <span className="search-pulse" aria-hidden="true">
-                    🔍
+                <div className="wa-row searching-row">
+                  <span className="wa-row-icon search-pulse" aria-hidden="true">🔍</span>
+                  <span className="wa-row-text">
+                    <strong>Mencari pasangan...</strong>
+                    <small>Anonymous acak</small>
                   </span>
-                  Mencari pasangan online...
                   <button type="button" className="ghost-btn" onClick={() => void stopAnonymous()}>
                     Batal
                   </button>
                 </div>
               ) : (
-                <button type="button" className="primary-btn" onClick={() => void startAnonymous()}>
-                  Cari pasangan anonymous
-                </button>
+                homeRow("🎭", "Chat anonymous", "Pasangan acak, tanpa nama & foto", () =>
+                  void startAnonymous(),
+                )
               )}
-            </div>
+              {homeRow("✉️", "Chat pribadi", "Pakai @username teman", () =>
+                setHomePanel(homePanel === "dm" ? "" : "dm"),
+                homePanel === "dm",
+              )}
+              {homeRow("👤", "Profil", profile.username ? `@${profile.username}` : "Username, foto, negara", () =>
+                setHomePanel(homePanel === "profile" ? "" : "profile"),
+                homePanel === "profile",
+              )}
+            </nav>
 
-            <div className="join-actions">
-              <h3>💬 Chat pribadi @username</h3>
-              <form
-                className="room-code-row"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void startDm(friendTag);
-                }}
-              >
-                <input
-                  className="friend-input"
-                  value={friendTag}
-                  onChange={(event) => setFriendTag(event.target.value)}
-                  placeholder="@username teman"
-                  maxLength={25}
-                />
-                <button type="submit" className="ghost-btn" disabled={busy}>
-                  Chat pribadi
-                </button>
-              </form>
-              <p className="hint">
-                Dari chat anonymous, bagikan @username kamu atau klik @username pasangan untuk
-                lanjut chat pribadi.
-              </p>
-            </div>
+            {homePanel === "room" ? (
+              <section className="wa-panel">
+                <form onSubmit={joinRoom} className="room-join-form">
+                  <label>
+                    Nama
+                    <input
+                      value={accountName}
+                      onChange={(event) => setAccountName(event.target.value)}
+                      placeholder="Akun 1"
+                      maxLength={40}
+                    />
+                  </label>
+                  <label>
+                    Kode room
+                    <span className="room-code-row">
+                      <input
+                        value={roomCode}
+                        onChange={(event) => setRoomCode(cleanRoomCode(event.target.value))}
+                        placeholder="MUSE01"
+                        maxLength={24}
+                      />
+                      <button type="button" className="ghost-btn" onClick={() => setRoomCode(makeRoomCode())}>
+                        Acak
+                      </button>
+                    </span>
+                  </label>
+                  <label>
+                    Kata sandi room <span className="hint">(bila terkunci)</span>
+                    <input
+                      type="password"
+                      value={roomPassword}
+                      onChange={(event) => setRoomPassword(event.target.value)}
+                      placeholder="Kosongkan bila tidak terkunci"
+                      maxLength={64}
+                    />
+                    <span className="hint">Room baru + kata sandi = room terkunci.</span>
+                  </label>
+                  <button type="submit" className="primary-btn room-join-btn" disabled={busy}>
+                    {busy ? "Masuk..." : "Masuk room"}
+                  </button>
+                </form>
+              </section>
+            ) : null}
+
+            {homePanel === "dm" ? (
+              <section className="wa-panel">
+                <form
+                  className="room-code-row"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void startDm(friendTag);
+                  }}
+                >
+                  <input
+                    className="friend-input"
+                    value={friendTag}
+                    onChange={(event) => setFriendTag(event.target.value)}
+                    placeholder="@username teman"
+                    maxLength={25}
+                  />
+                  <button type="submit" className="primary-btn" disabled={busy}>
+                    Chat
+                  </button>
+                </form>
+              </section>
+            ) : null}
+
+            {homePanel === "profile" ? (
+              <section className="wa-panel">{profileForm()}</section>
+            ) : null}
+
+            <p className="wa-foot">🔒 Pesan hilang setelah 12 jam. Backup sebelum hilang.</p>
           </section>
 
-          <section className="room-join card join-card">
-            <h2>Profil akun</h2>
-            {profileForm()}
-          </section>
+          <aside className="wa-welcome" aria-hidden="true">
+            <div className="wa-welcome-mark">💬</div>
+            <h2>Muse Chat</h2>
+            <p>Pilih room, anonymous, atau chat pribadi untuk mulai.</p>
+          </aside>
         </div>
       ) : supabaseReady ? (
-        <section className="chat-layout">
-          <aside className="chat-sidebar card">
-            <div className="sidebar-room">
-              {anonymous ? (
-                <span className="avatar room-avatar anon-avatar">?</span>
-              ) : profile.avatarData ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img className="avatar room-avatar avatar-photo" src={profile.avatarData} alt="" />
-              ) : (
-                <span className="avatar room-avatar" style={{ background: colorFor(joinedName) }}>
-                  {initials(joinedName)}
-                </span>
-              )}
-              <div>
-                <h2>{roomTitle || `Room ${joinedRoom}`}</h2>
-                <p>
-                  Masuk sebagai <strong>{anonymous ? "Orang Asing" : joinedName}</strong>
-                  {!anonymous && profile.username ? <> (@{profile.username})</> : null}{" "}
-                  {flagEmoji(profile.countryCode)}
-                </p>
-              </div>
-            </div>
-
-            <h3>Online sekarang</h3>
-            <ul className="online-list">
-              {(online.length > 0
-                ? online
-                : [{ name: joinedName, username: profile.username, country: profile.countryCode, anonymous }]
-              ).map((entry, index) => (
-                <li key={`${entry.name}-${entry.username}-${index}`}>
-                  <span className="avatar room-avatar small" style={{ background: colorFor(entry.name) }}>
-                    {entry.anonymous ? "?" : initials(entry.name)}
-                  </span>
-                  <span className="online-name">
-                    {entry.anonymous ? "Orang Asing" : entry.name}
-                    {entry.name === joinedName ? " (kamu)" : ""} {flagEmoji(entry.country)}
-                    {!entry.anonymous && entry.username ? (
-                      <span className="username-tag">@{entry.username}</span>
-                    ) : null}
-                  </span>
-                  {!entry.anonymous && entry.username && entry.username !== profile.username ? (
-                    <button
-                      type="button"
-                      className="mini-btn"
-                      title={`Chat pribadi dengan @${entry.username}`}
-                      onClick={() => void startDm(entry.username)}
-                    >
-                      💬
-                    </button>
-                  ) : null}
-                  <span className="dot-online" aria-hidden="true" />
-                </li>
-              ))}
-              <li>
-                <span className="avatar room-avatar small" style={{ background: colorFor(aiName, aiName) }}>
-                  AI
-                </span>
-                <span className="online-name">
-                  {aiName}
-                  <em className="ai-tag">AI agent</em>
-                </span>
-                <span className={aiState === "ready" ? "dot-online" : "dot-offline"} aria-hidden="true" />
-              </li>
-            </ul>
-
-            {aiHint()}
-            <p className="hint">
-              ⏳ Pesan dibersihkan otomatis setelah 12 jam agar database tidak penuh. Klik{" "}
-              <strong>Backup</strong> untuk mengunduh riwayat sebelum hilang.
-            </p>
-
-            <div className="sidebar-actions">
-              {roomKind === "room" ? (
-                <button type="button" className="ghost-btn" onClick={copyRoomLink}>
-                  Salin link room
-                </button>
-              ) : null}
-              {anonymous ? (
-                <>
-                  <button type="button" className="ghost-btn" onClick={() => void shareUsernameInAnon()}>
-                    Bagikan @username saya
-                  </button>
-                  <button type="button" className="ghost-btn" onClick={() => void skipAnonymous()}>
-                    Lewati, cari pasangan lain
-                  </button>
-                  <button type="button" className="ghost-btn danger-btn" onClick={() => void stopAnonymous()}>
-                    Berhenti anonymous
-                  </button>
-                </>
-              ) : null}
-              <button type="button" className="ghost-btn" onClick={backupChat}>
-                ⬇ Backup riwayat chat
-              </button>
-              <button type="button" className="ghost-btn" onClick={leaveRoom}>
-                Keluar
-              </button>
-            </div>
-          </aside>
-
-          <article className="room-panel card chat-main">
-            <div className="room-panel-head">
-              <div>
-                <h2>
-                  {roomTitle || `Room ${joinedRoom}`}
-                  {anonymous && anonPartnerCountry
-                    ? ` ${flagEmoji(anonPartnerCountry)}`
-                    : ""}
-                </h2>
-                <p>
-                  {typingNames.length > 0
-                    ? `${typingNames.join(", ")} sedang mengetik...`
-                    : online.length > 0
-                      ? `Online: ${online.map((entry) => (entry.anonymous ? "Orang Asing" : entry.name)).join(", ")}`
-                      : "Menghubungkan..."}
-                </p>
-              </div>
-            </div>
-            {renderMessages(joinedName, "supabase")}
-            {composer(
-              draft,
-              setDraft,
-              sendMessage,
-              joinedName,
-              () => void askAiFromDraft(),
-              anonymous
-                ? "Tulis pesan anonymous... (@ai untuk panggil AI)"
-                : `Tulis pesan sebagai ${joinedName}... (@ai untuk panggil AI)`,
+        <section className="wa-chat">
+          <header className="wa-chat-head">
+            <button type="button" className="wa-head-btn" aria-label="Kembali" onClick={leaveRoom}>
+              ←
+            </button>
+            {anonymous ? (
+              <span className="avatar room-avatar anon-avatar">?</span>
+            ) : roomKind === "dm" ? (
+              <span className="avatar room-avatar" style={{ background: colorFor(roomTitle) }}>
+                {initials(roomTitle.replace("Chat pribadi dengan @", ""))}
+              </span>
+            ) : (
+              <span className="avatar room-avatar" style={{ background: colorFor(joinedRoom) }}>
+                {roomLocked ? "🔒" : "#"}
+              </span>
             )}
-          </article>
+            <div className="wa-chat-title">
+              <h2>
+                {anonymous ? "Orang Asing" : roomTitle || `Room ${joinedRoom}`}
+                {roomLocked ? " 🔒" : ""}
+              </h2>
+              <p>{chatStatus}</p>
+            </div>
+            {themeButton}
+            <button
+              type="button"
+              className="wa-head-btn"
+              aria-label="Menu"
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              ⋮
+            </button>
+            {chatMenu}
+          </header>
+          {lockPanel}
+          {onlinePanel}
+          {renderMessages(joinedName, "supabase")}
+          {composer(draft, setDraft, sendMessage, joinedName, "Ketik pesan")}
         </section>
       ) : (
-        <section className="room-demo-wrap">
-          <div className="room-panel-head card room-demo-head">
-            <div>
+        <section className="wa-chat wa-demo">
+          <header className="wa-chat-head">
+            <button type="button" className="wa-head-btn" aria-label="Kembali" onClick={leaveRoom}>
+              ←
+            </button>
+            <span className="avatar room-avatar" style={{ background: colorFor(joinedRoom) }}>
+              {anonymous ? "?" : roomLocked ? "🔒" : "#"}
+            </span>
+            <div className="wa-chat-title">
               <h2>
-                {roomTitle || `Room ${joinedRoom}`} — Demo lokal
+                {anonymous ? "Chat Anonymous" : roomTitle || `Room ${joinedRoom}`}
+                {roomLocked ? " 🔒" : ""}
               </h2>
-              <p>
-                {anonymous
-                  ? "Dua panel berperan sebagai orang asing, foto profil tidak ditampilkan."
-                  : "Dua panel akun berbeda dalam 1 web dan browser yang sama."}{" "}
-                Pesan dibersihkan setelah 12 jam, gunakan Backup untuk menyimpan riwayat.
-              </p>
-              {aiHint()}
+              <p>Demo lokal • dua akun di browser ini</p>
             </div>
-            <div className="room-panel-actions">
-              {roomKind === "room" ? (
-                <button type="button" className="ghost-btn" onClick={copyRoomLink}>
-                  Salin link room
-                </button>
-              ) : null}
-              <button type="button" className="ghost-btn" onClick={backupChat}>
-                ⬇ Backup
-              </button>
-              <button type="button" className="ghost-btn" onClick={clearDemoRoom}>
-                Bersihkan pesan
-              </button>
-              {anonymous ? (
-                <button type="button" className="ghost-btn" onClick={() => void skipAnonymous()}>
-                  Lewati pasangan
-                </button>
-              ) : null}
-              <button type="button" className="ghost-btn" onClick={leaveRoom}>
-                Keluar
-              </button>
-            </div>
-          </div>
+            {themeButton}
+            <button
+              type="button"
+              className="wa-head-btn"
+              aria-label="Menu"
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              ⋮
+            </button>
+            {chatMenu}
+          </header>
+          {lockPanel}
           <div className="room-demo-grid">
             {DEMO_ACCOUNTS.map((account) => {
               const viewerName = anonymous
@@ -1870,7 +2224,7 @@ export default function RoomChat() {
                   : "Orang Asing 2"
                 : demoNames[account.id]?.trim() || account.name;
               return (
-                <article key={account.id} className="room-panel card">
+                <article key={account.id} className="room-panel wa-demo-panel">
                   <div className="room-account-head">
                     {anonymous ? (
                       <span className="avatar room-avatar anon-avatar">?</span>
@@ -1906,8 +2260,7 @@ export default function RoomChat() {
                       void sendDemoMessage(account);
                     },
                     viewerName,
-                    () => void sendDemoMessage(account, true),
-                    `Tulis pesan sebagai ${viewerName}... (@ai untuk panggil AI)`,
+                    "Ketik pesan",
                   )}
                 </article>
               );
@@ -1915,6 +2268,14 @@ export default function RoomChat() {
           </div>
         </section>
       )}
+
+      {lightbox ? (
+        <div className="wa-lightbox" role="dialog" aria-label="Foto" onClick={() => setLightbox("")}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={lightbox} alt="Foto terkirim" />
+          <span className="wa-lightbox-close" aria-hidden="true">✕</span>
+        </div>
+      ) : null}
     </main>
   );
 }

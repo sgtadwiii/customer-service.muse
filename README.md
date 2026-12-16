@@ -1,31 +1,45 @@
 # Muse Chat Room
 
-Chat room dalam 1 web. **Akun 1** dan **Akun 2** bisa ngobrol real-time di
-room yang sama, dan ada peserta **AI agent bernama Muse AI** yang bisa
-dipanggil kapan saja dengan menulis `@ai ...` atau tombol **Tanya AI**.
+Chat room real-time ala WhatsApp dalam 1 web, untuk publik dan kebanyakan
+pengguna HP. Layar awal berupa daftar menu/percakapan, lalu masuk ke layar
+chat penuh dengan tombol kembali. **Mode gelap adalah bawaan**, bisa diganti
+terang lewat tombol ☀️/🌙 dan pilihan tersimpan.
 
-Halaman utama `/` adalah halaman chat room penuh. Route lama `/room` tetap
-bekerja dan menampilkan halaman yang sama, jadi link room yang sudah
-dibagikan tidak rusak.
+Route lama `/room` tetap bekerja dan menampilkan halaman yang sama, jadi
+link room yang sudah dibagikan tidak rusak. Halaman admin AI di `/admin`
+sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
 
 ## Fitur
 
-- Masuk room dengan nama akun bebas (mis. Akun 1 / Akun 2) dan kode room
-  (ketik sendiri atau klik **Acak**). Kode bisa dibagikan lewat link
-  `?room=KODE`, ada tombol **Salin link room**.
+- Masuk room dengan nama bebas dan kode room (ketik sendiri atau **Acak**).
+  Room terakhir tampil di daftar awal, ketuk untuk masuk lagi. Link room
+  bisa disalin dari menu ⋮ di layar chat.
+- **Kunci room**: buat room baru sambil mengisi kata sandi, atau kunci dari
+  menu ⋮ di dalam room. Pengguna lain wajib memasukkan kata sandi itu.
+  Yang disimpan hanya hash SHA-256 + salt dan verifikasi berjalan di
+  server Supabase; kata sandi mentah tidak disimpan dan hash tidak bisa
+  dibaca dari frontend. Batas jujur: ini penghalang masuk lewat aplikasi,
+  bukan enkripsi end-to-end, dan kata sandi tetap bisa ditebak lewat
+  percobaan berulang, jadi pakai yang tidak gampang ditebak.
+- **Share foto**: tombol 📎 di kotak ketik mengirim foto (dikompres JPEG
+  maks 1280px di browser, teks yang sedang diketik jadi keterangan).
+  Foto tampil di bubble dan bisa diklik membesar. Disimpan sebagai data
+  URL terbatas di baris pesan, ikut hilang setelah 12 jam dan ikut
+  terunduh saat Backup.
 - **Mode Supabase Realtime** (env Supabase terisi): chat real-time antar
-  perangkat/browser lewat tabel `cs_rooms` + `cs_room_messages`, lengkap
-  dengan daftar akun online (presence) di sidebar.
+  perangkat/browser lewat tabel `cs_rooms` + `cs_room_messages`. Status
+  online tampil di header chat, daftarnya di menu ⋮.
 - **Mode demo lokal** (env Supabase kosong): dua panel Akun 1 dan Akun 2
   berdampingan di browser yang sama, pesan tersimpan di `localStorage`
   dan sinkron antar-tab.
-- **AI agent Muse AI** ikut sebagai peserta room: panggil dengan `@ai`
-  di pesan atau tombol **Tanya AI**. Jawabannya masuk ke room sebagai
-  pesan dari Muse AI, lengkap dengan indikator sedang mengetik.
-- Tampilan aplikasi chat modern gaya Telegram: sidebar room + daftar
-  online, animasi pesan masuk, pembatas tanggal, centang terkirim ✓ dan
-  dibaca ✓✓ biru lengkap dengan tanggal/waktu dibaca, indikator
-  "sedang mengetik", emoji picker, dan reaksi emoji pada pesan.
+- **AI diam-diam**: tidak ditampilkan di UI publik, tapi tetap bisa
+  dipanggil dengan menulis `@ai ...` di pesan bila sudah diatur di
+  `/admin`. Bila belum diatur, jawabannya singkat bahwa AI belum tersedia.
+- Tampilan ala WhatsApp: daftar percakapan, header chat dengan
+  foto/nama/status, bubble pesan, kotak ketik pill dengan emoji 📎
+  lampiran foto, tombol bulat mic/kirim, animasi pesan, pembatas
+  tanggal, centang ✓ dan ✓✓ biru + waktu dibaca, indikator mengetik,
+  dan reaksi emoji.
 - **Profil akun sederhana**: username unik (@username), nama tampilan,
   dan foto profil (dikecilkan otomatis) tampil di room biasa dan chat
   pribadi. Ini klaim username tanpa kata sandi, bukan login aman.
@@ -52,13 +66,13 @@ dibagikan tidak rusak.
 
 ## Cara pakai
 
-1. Akun 1 buka webnya, isi nama dan kode room (misalnya `MUSE01`),
-   klik **Buat / masuk room**.
-2. Akun 2 buka web yang sama, isi nama Akun 2 dan kode room yang sama
-   persis, lalu masuk.
-3. Keduanya langsung bisa saling kirim pesan. Untuk bertanya ke AI,
-   tulis `@ai jelaskan apa itu fotosintesis` lalu Kirim, atau tulis
-   pertanyaan lalu klik **Tanya AI**.
+1. Buka webnya, ketuk **Room chat**, isi nama dan kode room
+   (misalnya `MUSE01`), lalu **Masuk room**. Untuk mengunci room baru,
+   sekalian isi kata sandi room.
+2. Pengguna lain membuka web yang sama dan masuk dengan kode yang sama
+   (plus kata sandi bila room terkunci).
+3. Layar chat terbuka penuh; tombol ← kembali ke daftar. Kirim teks,
+   emoji, foto (📎), atau suara (🎤).
 
 ## Jalan lokal
 
@@ -95,11 +109,11 @@ NEXT_PUBLIC_SUPABASE_URL=https://xxxxxxxxxxxx.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ```
 
-5. Jalankan ulang `npm run dev`. Badge di header akan menunjukkan
-   **Supabase Realtime**.
+5. Jalankan ulang `npm run dev`. Chat antar perangkat langsung aktif.
 
 Tabel yang dipakai aplikasi sekarang: `cs_rooms`, `cs_room_messages`
-(termasuk kolom username, jenis pesan/suara, reaksi, dan tanda dibaca),
+(termasuk kolom username, jenis pesan/suara/foto, reaksi, tanda dibaca,
+dan kunci room),
 `cs_profiles` (username + foto profil), dan `cs_anon_queue` (antrean
 pencocokan anonymous). **Penting: jalankan ulang `supabase/schema.sql`
 di SQL Editor** setelah memperbarui aplikasi, agar tabel/kolom baru
@@ -119,7 +133,8 @@ adalah halaman admin di browser; env server adalah cadangan.
 
 ### Cara utama: halaman Admin AI (/admin)
 
-1. Buka **`/admin`** (atau klik tombol **Admin AI** di header chat room).
+1. Buka **`/admin`** langsung lewat URL. Halaman ini sengaja tidak
+   ditautkan dari tampilan publik.
 2. Tambah akun AI sebanyak yang kamu mau (**+ Tambah akun AI**), pilih
    penyedia, isi label akun, **nama AI** (mis. Muse AI), **API key**
    dari akunmu sendiri, lalu base URL dan model terisi otomatis dari
@@ -132,8 +147,7 @@ adalah halaman admin di browser; env server adalah cadangan.
    halaman admin ini. Angka berasal dari field `usage` respons
    penyedia; bila penyedia tidak mengembalikannya, panggilan dihitung
    tanpa token.
-5. Kembali ke chat room, masuk room, tulis `@ai halo` atau klik
-   **Tanya AI**.
+5. Kembali ke chat room, masuk room, tulis `@ai halo`.
 
 Konfigurasi itu disimpan di **localStorage browser perangkat admin** dan
 API dipanggil **langsung dari browser** dengan format chat completions
@@ -149,8 +163,8 @@ yang kompatibel OpenAI (`POST {baseUrl}/chat/completions`).
 > memblokir panggilan langsung dari browser (CORS); bila itu terjadi,
 > UI akan mengatakannya dan jalur env server di bawah bisa jadi cadangan.
 
-Bila API key belum diisi, AI di room menyampaikan bahwa ia belum
-dikonfigurasi dan mengarahkan ke halaman /admin. Tidak ada jawaban
+Bila API key belum diisi, panggilan `@ai` dijawab singkat bahwa AI belum
+tersedia, tanpa menyebut halaman admin ke publik. Tidak ada jawaban
 pura-pura.
 
 ### Opsi penyedia AI gratis / freemium
