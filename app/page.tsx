@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MISSIONS, SCENARIOS, type ReplyOption, type Scenario } from "@/lib/scenarios";
 import {
@@ -355,6 +356,9 @@ export default function Home() {
             <span>Database</span>
             <strong>{supabaseReady ? "Supabase" : "Demo lokal"}</strong>
           </div>
+          <Link className="room-nav-link" href="/room">
+            Room Chat →
+          </Link>
         </div>
       </header>
 
