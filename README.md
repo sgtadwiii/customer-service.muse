@@ -42,7 +42,10 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   foto/nama/status, bubble pesan, kotak ketik pill dengan emoji 📎
   lampiran foto, tombol bulat mic/kirim, animasi pesan, pembatas
   tanggal, centang ✓ dan ✓✓ biru + waktu dibaca, indikator mengetik,
-  dan reaksi emoji.
+  dan reaksi emoji. Ikon aksi pesan tidak tampil terus di samping
+  bubble: tahan lama bubble-nya (HP) atau klik kanan (laptop) untuk
+  membuka menu reaksi emoji, info terkirim/dibaca, serta tarik/hapus
+  pesan bila diizinkan.
 - **Profil akun sederhana**: username unik (@username), nama tampilan,
   dan foto profil (dikecilkan otomatis) tampil di room biasa dan chat
   pribadi. Ini klaim username tanpa kata sandi, bukan login aman.
@@ -55,12 +58,12 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   popup; bawaan aturan admin, pengguna bisa tetap di room untuk
   membaca ulang chat (kotak ketik terkunci) atau cari pasangan baru
   dari dalam room tanpa keluar halaman. Admin bisa mengubah aturan
-  ini jadi wajib memilih. Di room/chat pribadi, popup muncul bila semua pengguna lain
-  keluar; kotak ketik terkunci sampai ada yang online lagi (pilihan
-  "Tunggu di sini" atau keluar room). Masuk room yang masih kosong
-  tidak memunculkan popup, tapi kotak ketik terkunci dengan keterangan
-  menunggu yang lain online. Deteksi memakai presence dengan jeda
-  3,5 detik agar kedip koneksi sesaat tidak dianggap keluar.
+  ini jadi wajib memilih. Di chat pribadi, popup muncul bila lawan
+  keluar dan kotak ketik terkunci sampai dia online lagi. Room grup
+  berbeda: tetap bisa mengirim pesan walaupun tidak ada pengguna
+  lain yang aktif, tanpa popup lawan keluar. Deteksi memakai
+  presence dengan jeda 3,5 detik agar kedip koneksi sesaat tidak
+  dianggap keluar.
 - **Chat anonymous acak**: menu anonymous menampilkan berapa browser
   yang online sekarang (unik per browser, yang sedang membuka halaman
   awal/mencari pasangan). Tombol cari pasangan memasangkanmu acak
@@ -69,9 +72,12 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   keluar halaman. Nama dan foto profil tidak ditampilkan, hanya
   bendera negara. "Pasangan ditemukan" dan info lintas negara tampil
   sebagai pesan sistem di tengah chat dan hilang setelah percakapan
-  lebih dari 4 pesan. Pengguna yang sudah membuat profil punya
-  **Riwayat anonymous** di halaman awal untuk membaca ulang chat lama
-  selama belum kedaluwarsa; tamu tanpa akun, keluar = chat hilang.
+  lebih dari 4 pesan. Riwayat anonymous tidak lagi menu terpisah di
+  halaman awal: percakapan sebelumnya tampil di dalam room anonymous
+  yang sama, di atas percakapan sekarang, dipisah penanda "Pengguna
+  telah meninggalkan Anda • tanggal jam". Itu hanya untuk pengguna
+  yang sudah membuat profil dan selama pesan belum kedaluwarsa;
+  tamu tanpa akun, keluar = chat hilang.
   Di anonymous juga ada **hapus pesan** dan **tarik pesan** sendiri,
   bisa dimatikan admin.
   Negara terdeteksi dari zona waktu/bahasa browser (hanya negara,

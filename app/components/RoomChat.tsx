@@ -2,6 +2,7 @@
 
 import {
   FormEvent,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -169,6 +170,17 @@ type AnonHistoryEntry = {
   partnerCountry: string;
   at: number;
   preview: string;
+  // Kapan percakapan anonymous ini berakhir, untuk pemisah riwayat
+  // "Pengguna telah meninggalkan Anda • tanggal jam".
+  leftAt?: number;
+  // Sesi kita saat percakapan itu, agar bubble kanan/kiri riwayat tetap
+  // benar walau browser dibuka ulang dengan sesi baru.
+  session?: string;
+};
+
+type AnonHistorySegment = {
+  entry: AnonHistoryEntry;
+  messages: RoomMessage[];
 };
 
 function anonHistoryKey(username: string) {
@@ -333,7 +345,14 @@ export default function RoomChat() {
   const [serverAiReady, setServerAiReady] = useState(false);
   const [aiTyping, setAiTyping] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
-  const [reactionFor, setReactionFor] = useState<string>("");
+  // Menu aksi pesan: hanya muncul saat bubble ditahan lama / klik kanan,
+  // tidak lagi berupa ikon yang selalu tampil di samping bubble.
+  const [actionMenu, setActionMenu] = useState<{
+    message: RoomMessage;
+    mine: boolean;
+    viewerName: string;
+    viewerSession: string;
+  } | null>(null);
   const [avatars, setAvatars] = useState<Record<string, string>>({});
   const [anonState, setAnonState] = useState<"idle" | "searching" | "matched">("idle");
   const [anonPartnerCountry, setAnonPartnerCountry] = useState("");
@@ -341,8 +360,11 @@ export default function RoomChat() {
   // negara). Hilang sendiri setelah percakapan lebih dari 4 pesan.
   const [anonNotice, setAnonNotice] = useState<{ country: string; cross: boolean } | null>(null);
   const [anonWaiting, setAnonWaiting] = useState(false);
-  const [anonHistoryMode, setAnonHistoryMode] = useState(false);
   const [anonHistory, setAnonHistory] = useState<AnonHistoryEntry[]>([]);
+  // Percakapan anonymous sebelumnya, dimuat di dalam room anonymous yang
+  // sama (bukan menu terpisah di halaman awal).
+  const [anonHistorySegments, setAnonHistorySegments] = useState<AnonHistorySegment[]>([]);
+  const [anonPartnerLeftAt, setAnonPartnerLeftAt] = useState<number | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [pendingPhoto, setPendingPhoto] = useState<{
     file: File;
@@ -389,6 +411,9 @@ export default function RoomChat() {
   const hadPeerRef = useRef(false);
   const joinedAtRef = useRef(0);
   const peerOnlineRef = useRef(false);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   settingsRef.current = settings;
   const ttlMs = settings.messageTtlHours * 60 * 60 * 1000;
@@ -407,8 +432,12 @@ export default function RoomChat() {
   // Di mode demo dua panel selalu ada lawan. Di mode online, chat hanya
   // bisa dikirim bila ada pengguna lain yang online di room yang sama.
   const peerOnline = !supabaseReady || othersOnline > 0;
-  peerOnlineRef.current = peerOnline;
-  const canSend = Boolean(joinedRoom) && peerOnline && !peerLeftPopup && !anonHistoryMode;
+  // Room grup boleh mengirim pesan walaupun tidak ada pengguna lain yang
+  // aktif. Anonymous dan chat pribadi tetap menunggu lawan online.
+  peerOnlineRef.current = roomKind === "room" || peerOnline;
+  const canSend =
+    Boolean(joinedRoom) &&
+    (roomKind === "room" || (peerOnline && !peerLeftPopup));
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -539,18 +568,19 @@ export default function RoomChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabaseReady, joinedRoom]);
 
-  // Lawan keluar/offline: popup + kotak ketik terkunci.
+  // Lawan keluar/offline: popup + kotak ketik terkunci, hanya untuk
+  // anonymous dan chat pribadi. Room grup tidak memunculkan popup dan
+  // tetap bisa mengirim pesan walaupun tidak ada yang aktif.
   // Anonymous: pasangan pernah online lalu hilang (jeda 3,5 detik agar
   // kedip koneksi sesaat tidak langsung dianggap keluar), atau pasangan
   // tidak pernah muncul dalam 15 detik sejak dipasangkan.
-  // Room/DM: popup hanya bila sebelumnya ada pengguna lain lalu semuanya
-  // keluar. Masuk room yang memang masih kosong tidak memunculkan popup,
-  // tapi kotak ketik tetap terkunci sampai ada yang online.
+  // DM: popup hanya bila sebelumnya ada lawan lalu dia keluar.
   useEffect(() => {
-    if (!supabaseReady || !joinedRoom || !presenceReady || anonHistoryMode) return;
+    if (!supabaseReady || !joinedRoom || !presenceReady || roomKind === "room") return;
     if (othersOnline > 0) {
       hadPeerRef.current = true;
       setPeerLeftPopup(false);
+      setAnonPartnerLeftAt(null);
       return;
     }
     if (peerLeftPopup) return;
@@ -560,15 +590,27 @@ export default function RoomChat() {
         ? Math.max(0, 15000 - (Date.now() - joinedAtRef.current))
         : 0;
     if (!hadPeerRef.current && !anonymous) return;
-    const timer = setTimeout(() => setPeerLeftPopup(true), waitMs);
+    const timer = setTimeout(() => {
+      if (anonymous) setAnonPartnerLeftAt(Date.now());
+      setPeerLeftPopup(true);
+    }, waitMs);
     return () => clearTimeout(timer);
-  }, [supabaseReady, joinedRoom, presenceReady, othersOnline, anonymous, peerLeftPopup, anonHistoryMode]);
+  }, [supabaseReady, joinedRoom, presenceReady, othersOnline, anonymous, peerLeftPopup, roomKind]);
+
+  useEffect(() => {
+    if (!actionMenu) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActionMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [actionMenu]);
 
   useEffect(() => {
     for (const el of Object.values(scrollRefs.current)) {
       if (el) el.scrollTop = el.scrollHeight;
     }
-  }, [messages, joinedRoom, aiTyping, typingNames]);
+  }, [messages, joinedRoom, aiTyping, typingNames, anonHistorySegments, anonPartnerLeftAt, anonWaiting]);
 
   const appendMessage = useCallback((message: RoomMessage) => {
     if (isExpired(message, settingsRef.current.messageTtlHours * 60 * 60 * 1000)) return;
@@ -795,8 +837,12 @@ export default function RoomChat() {
       setTypingNames([]);
       setPresenceReady(false);
       setPeerLeftPopup(false);
-      setAnonHistoryMode(false);
-      if (kind !== "anon") setAnonNotice(null);
+      setActionMenu(null);
+      setAnonPartnerLeftAt(null);
+      if (kind !== "anon") {
+        setAnonNotice(null);
+        setAnonHistorySegments([]);
+      }
       hadPeerRef.current = false;
       joinedAtRef.current = Date.now();
       if (kind === "room") {
@@ -941,12 +987,41 @@ export default function RoomChat() {
     }
   }, [supabaseReady]);
 
+  // Tandai percakapan anonymous berakhir, untuk pemisah riwayat
+  // "Pengguna telah meninggalkan Anda • tanggal jam" di dalam room
+  // anonymous. Hanya akun berprofil + diizinkan admin; tamu tidak
+  // disimpan riwayatnya.
+  const markAnonConversationEnded = useCallback(
+    (code: string, endedAt?: number) => {
+      if (!code || !profile.username || !settingsRef.current.anonHistoryForAccounts) return;
+      const entries = loadAnonHistory(profile.username);
+      if (!entries.some((entry) => entry.code === code)) return;
+      const next = entries.map((entry) =>
+        entry.code === code
+          ? {
+              ...entry,
+              leftAt: endedAt || entry.leftAt || Date.now(),
+              session: entry.session || (supabaseReady ? anonSessionRef.current : undefined),
+            }
+          : entry,
+      );
+      localStorage.setItem(anonHistoryKey(profile.username), JSON.stringify(next));
+      setAnonHistory(next);
+    },
+    [profile.username, supabaseReady],
+  );
+
   function leaveRoom() {
+    if (anonymous && joinedRoom) {
+      markAnonConversationEnded(joinedRoom, anonPartnerLeftAt || undefined);
+    }
     void stopAnonSearch();
     setAnonState("idle");
     setAnonNotice(null);
     setAnonWaiting(false);
-    setAnonHistoryMode(false);
+    setAnonHistorySegments([]);
+    setAnonPartnerLeftAt(null);
+    setActionMenu(null);
     setJoinedRoom("");
     setHomePanel("");
     setJoinedName("");
@@ -971,19 +1046,26 @@ export default function RoomChat() {
       // dan bila diizinkan admin. Tamu: keluar = chat hilang.
       if (!profile.username || !settingsRef.current.anonHistoryForAccounts) return;
       const next = [
-        { code, partnerCountry, at: Date.now(), preview: "" },
+        {
+          code,
+          partnerCountry,
+          at: Date.now(),
+          preview: "",
+          session: supabaseReady ? anonSessionRef.current : undefined,
+        },
         ...loadAnonHistory(profile.username).filter((entry) => entry.code !== code),
       ].slice(0, 10);
       localStorage.setItem(anonHistoryKey(profile.username), JSON.stringify(next));
       setAnonHistory(next);
     },
-    [profile.username],
+    [profile.username, supabaseReady],
   );
 
   const startAnonymous = useCallback(async () => {
     setStatus("");
     setAnonNotice(null);
-    setAnonHistoryMode(false);
+    setAnonPartnerLeftAt(null);
+    setRoomKind("anon");
     if (!settingsRef.current.anonymousEnabled) {
       setStatus("Chat anonymous sedang ditutup admin.");
       return;
@@ -1126,8 +1208,12 @@ export default function RoomChat() {
   }, [joinSpecificRoom, profile.countryCode, profile.username, saveAnonHistory, supabaseReady]);
 
   async function skipAnonymous() {
+    if (joinedRoom) {
+      markAnonConversationEnded(joinedRoom, anonPartnerLeftAt || undefined);
+    }
     await stopAnonSearch();
     setPeerLeftPopup(false);
+    setAnonPartnerLeftAt(null);
     setPresenceReady(false);
     hadPeerRef.current = false;
     setJoinedRoom("");
@@ -1136,30 +1222,86 @@ export default function RoomChat() {
     void startAnonymous();
   }
 
-  // Buka lagi riwayat anonymous (akun login): hanya baca + scroll,
-  // selama pesannya belum kedaluwarsa menurut aturan admin.
-  async function openAnonHistory(entry: AnonHistoryEntry) {
-    setBusy(true);
-    try {
-      await stopAnonSearch();
-      setAnonState("matched");
-      setAnonPartnerCountry(entry.partnerCountry);
-      await joinSpecificRoom(entry.code, "anon", "Chat Anonymous", "Orang Asing");
-      setAnonHistoryMode(true);
-      setAnonNotice(null);
-      setStatus("Riwayat anonymous. Hanya bisa dibaca.");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Gagal membuka riwayat.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function stopAnonymous() {
     await stopAnonSearch();
     setAnonState("idle");
     leaveRoom();
   }
+
+  // Riwayat anonymous di dalam room anonymous yang sama: percakapan
+  // sebelumnya (akun berprofil + diizinkan admin) dimuat di atas
+  // percakapan sekarang, dipisah penanda pengguna meninggalkan.
+  // Tamu tanpa akun tidak punya riwayat: keluar = chat hilang.
+  useEffect(() => {
+    const inAnonRoom = anonWaiting || (Boolean(joinedRoom) && anonymous);
+    if (!inAnonRoom) return;
+    if (!profile.username || !settings.anonHistoryForAccounts) {
+      setAnonHistorySegments((prev) => (prev.length ? [] : prev));
+      return;
+    }
+    const entries = [...anonHistory]
+      .filter((entry) => entry.code !== joinedRoom)
+      .sort((a, b) => a.at - b.at)
+      .slice(-10);
+    if (entries.length === 0) {
+      setAnonHistorySegments((prev) => (prev.length ? [] : prev));
+      return;
+    }
+    let cancelled = false;
+    const cutoff = new Date(Date.now() - ttlMs).toISOString();
+    async function loadSegments() {
+      const segments: AnonHistorySegment[] = [];
+      for (const entry of entries) {
+        let list: RoomMessage[] = [];
+        if (supabaseReady) {
+          const supabase = getSupabase();
+          if (!supabase) break;
+          const columns =
+            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, created_at";
+          let { data, error } = await supabase
+            .from("cs_room_messages")
+            .select(columns)
+            .eq("room_code", entry.code)
+            .gte("created_at", cutoff)
+            .order("created_at", { ascending: true })
+            .limit(100);
+          if (error) {
+            const legacy = await supabase
+              .from("cs_room_messages")
+              .select(
+                "id, room_code, sender_name, sender_username, body, kind, audio_data, audio_duration, image_data, reactions, read_by, created_at",
+              )
+              .eq("room_code", entry.code)
+              .gte("created_at", cutoff)
+              .order("created_at", { ascending: true })
+              .limit(100);
+            data = legacy.data as typeof data;
+          }
+          list = ((data || []) as RoomMessage[]).filter(
+            (message) => !isExpired(message, ttlMs),
+          );
+        } else {
+          list = loadDemoMessages(entry.code, ttlMs);
+        }
+        if (list.length > 0) segments.push({ entry, messages: list });
+      }
+      if (!cancelled) setAnonHistorySegments(segments);
+    }
+    void loadSegments();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    anonWaiting,
+    joinedRoom,
+    anonymous,
+    profile.username,
+    settings.anonHistoryForAccounts,
+    anonHistory,
+    supabaseReady,
+    ttlMs,
+  ]);
 
   // --- Chat pribadi lewat @username ---
   async function startDm(rawUsername: string) {
@@ -1359,7 +1501,24 @@ export default function RoomChat() {
   const updateMessage = useCallback(
     async (message: RoomMessage, patch: Partial<RoomMessage>) => {
       const next = { ...message, ...patch };
-      appendMessage(next);
+      if (message.room_code === joinedRoom) {
+        appendMessage(next);
+      } else {
+        // Pesan riwayat anonymous: perbarui segmen riwayatnya saja,
+        // jangan masuk ke daftar pesan percakapan sekarang.
+        setAnonHistorySegments((prev) =>
+          prev.map((segment) =>
+            segment.entry.code === message.room_code
+              ? {
+                  ...segment,
+                  messages: segment.messages.map((item) =>
+                    item.id === message.id ? next : item,
+                  ),
+                }
+              : segment,
+          ),
+        );
+      }
       if (supabaseReady) {
         const supabase = getSupabase();
         if (!supabase) return;
@@ -1372,12 +1531,13 @@ export default function RoomChat() {
             "Gagal memperbarui pesan. Coba lagi.",
           );
         }
-      } else if (joinedRoom) {
-        const all = loadDemoMessages(joinedRoom, settingsRef.current.messageTtlHours * 60 * 60 * 1000).map((item) =>
-          item.id === message.id ? next : item,
-        );
-        storeDemoMessages(joinedRoom, all);
-        setMessages(all);
+      } else {
+        const all = loadDemoMessages(
+          message.room_code,
+          settingsRef.current.messageTtlHours * 60 * 60 * 1000,
+        ).map((item) => (item.id === message.id ? next : item));
+        storeDemoMessages(message.room_code, all);
+        if (message.room_code === joinedRoom) setMessages(all);
       }
     },
     [appendMessage, joinedRoom, supabaseReady],
@@ -1429,14 +1589,19 @@ export default function RoomChat() {
       extra?: Partial<RoomMessage>,
     ): Promise<RoomMessage | null> => {
       if (!joinedRoom) return null;
-      // Lawan sudah keluar/offline: pesan tidak boleh terkirim.
-      // (Pesan AI memakai sender_session "ai" dan hanya dipicu pesan
-      // pengguna yang sudah terkirim saat lawan masih online.)
-      if (supabaseReady && extra?.sender_session !== "ai" && !peerOnlineRef.current) {
+      // Anonymous/DM: lawan sudah keluar/offline, pesan tidak boleh
+      // terkirim. Room grup bebas mengirim walaupun tidak ada yang
+      // aktif. (Pesan AI memakai sender_session "ai".)
+      if (
+        supabaseReady &&
+        roomKind !== "room" &&
+        extra?.sender_session !== "ai" &&
+        !peerOnlineRef.current
+      ) {
         setStatus(
           anonymous
             ? "Pasangan sudah keluar, pesan tidak terkirim."
-            : "Tidak ada pengguna lain yang online, pesan tidak terkirim.",
+            : "Lawan sedang offline, pesan tidak terkirim.",
         );
         return null;
       }
@@ -1508,7 +1673,7 @@ export default function RoomChat() {
       setMessages(all);
       return message;
     },
-    [anonymous, appendMessage, joinedRoom, profile.username, supabaseReady],
+    [anonymous, appendMessage, joinedRoom, profile.username, roomKind, supabaseReady],
   );
 
   const askAi = useCallback(
@@ -1727,30 +1892,41 @@ export default function RoomChat() {
       ? names.filter((name) => name !== viewerKey)
       : [...names, viewerKey];
     if (reactions[emoji].length === 0) delete reactions[emoji];
-    setReactionFor("");
     void updateMessage(message, { reactions });
   }
 
   // Hapus pesan sendiri (anonymous, bila diizinkan admin): baris pesan
   // dihapus untuk semua orang di room itu.
   async function deleteMessage(message: RoomMessage) {
+    setActionMenu(null);
     if (!window.confirm("Hapus pesan ini untuk semua orang?")) return;
     setMessages((prev) => prev.filter((item) => item.id !== message.id));
+    setAnonHistorySegments((prev) =>
+      prev
+        .map((segment) => ({
+          ...segment,
+          messages: segment.messages.filter((item) => item.id !== message.id),
+        }))
+        .filter((segment) => segment.messages.length > 0),
+    );
     if (supabaseReady) {
       const supabase = getSupabase();
       const { error } = supabase
         ? await supabase.from("cs_room_messages").delete().eq("id", message.id)
         : { error: new Error("offline") };
       if (error) setStatus("Gagal menghapus pesan. Coba lagi.");
-    } else if (joinedRoom) {
-      const all = loadDemoMessages(joinedRoom, ttlMs).filter((item) => item.id !== message.id);
-      storeDemoMessages(joinedRoom, all);
-      setMessages(all);
+    } else {
+      const all = loadDemoMessages(message.room_code, ttlMs).filter(
+        (item) => item.id !== message.id,
+      );
+      storeDemoMessages(message.room_code, all);
+      if (message.room_code === joinedRoom) setMessages(all);
     }
   }
 
   // Tarik pesan sendiri: isi diganti tanda ditarik, foto/suara dihapus.
   async function recallMessage(message: RoomMessage) {
+    setActionMenu(null);
     if (!window.confirm("Tarik pesan ini? Isinya diganti tanda pesan ditarik.")) return;
     await updateMessage(message, {
       body: "Pesan ini ditarik",
@@ -1782,7 +1958,12 @@ export default function RoomChat() {
       title: roomTitle,
       exportedAt: new Date().toISOString(),
       note: "Backup riwayat chat Muse Chat Room. Suara dan foto disertakan sebagai data URL.",
-      messages: messages.map((message) => ({
+      messages: [
+        ...(anonymous
+          ? anonHistorySegments.flatMap((segment) => segment.messages)
+          : []),
+        ...messages,
+      ].map((message) => ({
         sender: message.sender_name,
         username: message.sender_username || "",
         body: message.body,
@@ -1871,45 +2052,82 @@ export default function RoomChat() {
     });
   }
 
-  function renderMessages(viewerName: string, scrollKey: string, viewerSession: string) {
+  // Menu aksi pesan hanya muncul saat bubble ditahan lama (HP) atau
+  // klik kanan / tahan (laptop). Tidak ada ikon yang selalu tampil di
+  // samping bubble.
+  function clearLongPress() {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }
+
+  function bubbleLongPressProps(
+    message: RoomMessage,
+    mine: boolean,
+    viewerName: string,
+    viewerSession: string,
+  ) {
+    const open = () => setActionMenu({ message, mine, viewerName, viewerSession });
+    const interactive = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      Boolean(
+        target.closest(
+          "button:not(.photo-thumb):not(.view-once-btn), audio, input, select, textarea, a",
+        ),
+      );
+    return {
+      onContextMenu: (event: ReactPointerEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        clearLongPress();
+        open();
+      },
+      onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        if (interactive(event.target)) return;
+        longPressFiredRef.current = false;
+        longPressStartRef.current = { x: event.clientX, y: event.clientY };
+        clearTimeout(longPressTimerRef.current || undefined);
+        longPressTimerRef.current = setTimeout(() => {
+          longPressFiredRef.current = true;
+          open();
+        }, 500);
+      },
+      onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => {
+        const start = longPressStartRef.current;
+        if (!start) return;
+        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
+          clearLongPress();
+        }
+      },
+      onPointerUp: clearLongPress,
+      onPointerLeave: clearLongPress,
+      onPointerCancel: clearLongPress,
+      onClickCapture: (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (longPressFiredRef.current) {
+          event.preventDefault();
+          event.stopPropagation();
+          longPressFiredRef.current = false;
+        }
+      },
+    };
+  }
+
+  function renderMessageList(
+    list: RoomMessage[],
+    viewerName: string,
+    scrollKey: string,
+    viewerSession: string,
+    historyEntry?: AnonHistoryEntry,
+  ) {
     let lastDay = "";
-    return (
-      <div
-        className="room-messages tg-messages"
-        ref={(el) => {
-          scrollRefs.current[scrollKey] = el;
-        }}
-      >
-        {anonymous && anonNotice && messages.length <= 4 ? (
-          <>
-            <div className="tg-system-notice" role="status">
-              <span>
-                Pasangan ditemukan • online {flagEmoji(anonNotice.country)}{" "}
-                {countryName(anonNotice.country)}
-              </span>
-            </div>
-            {anonNotice.cross ? (
-              <div className="tg-system-notice cross" role="status">
-                <span>
-                  {flagEmoji(profile.countryCode)} Lintas negara!{" "}
-                  {countryName(profile.countryCode)} ↔ {countryName(anonNotice.country)}{" "}
-                  {flagEmoji(anonNotice.country)}
-                </span>
-              </div>
-            ) : null}
-          </>
-        ) : null}
-        {messages.length === 0 ? (
-          <div className="room-empty">
-            <strong>Belum ada pesan</strong>
-            <p>{anonymous ? "Sapa pasanganmu. Nama & foto disembunyikan." : "Kirim pesan pertama."}</p>
-          </div>
-        ) : (
-          messages.map((message) => {
+    return list.map((message) => {
             // Kanan = kita, kiri = lawan, ditentukan sesi pengirim
             // (nama bisa sama, terutama "Orang Asing" di anonymous).
             const mine = message.sender_session
-              ? message.sender_session === viewerSession
+              ? message.sender_session === viewerSession ||
+                message.sender_session === historyEntry?.session
               : message.sender_name === viewerName;
             const isAi = message.sender_name === aiName || message.sender_name === DEFAULT_AI_NAME;
             const day = dayLabel(message.created_at);
@@ -1935,7 +2153,10 @@ export default function RoomChat() {
                 ) : null}
                 <div className={mine ? "room-row mine tg-row" : "room-row theirs tg-row"}>
                   {!mine ? avatarFor(message, isAi) : null}
-                  <div className={mine ? "room-bubble mine tg-bubble" : isAi ? "room-bubble ai theirs tg-bubble" : "room-bubble theirs tg-bubble"}>
+                  <div
+                    className={mine ? "room-bubble mine tg-bubble" : isAi ? "room-bubble ai theirs tg-bubble" : "room-bubble theirs tg-bubble"}
+                    {...bubbleLongPressProps(message, mine, viewerName, viewerSession)}
+                  >
                     {!mine ? (
                       <strong>
                         {anonymous && !isAi ? "Orang Asing" : message.sender_name}
@@ -2028,59 +2249,78 @@ export default function RoomChat() {
                         Dibaca {dateTimeLabel(readers[readers.length - 1].at)}
                       </small>
                     ) : null}
-                    {anonymous && mine && !message.recalled && settings.anonAllowRecall ? (
-                      <button
-                        type="button"
-                        className="msg-action-btn recall-btn"
-                        title="Tarik pesan"
-                        aria-label="Tarik pesan"
-                        onClick={() => void recallMessage(message)}
-                      >
-                        ↩
-                      </button>
-                    ) : null}
-                    {anonymous && mine && settings.anonAllowDelete ? (
-                      <button
-                        type="button"
-                        className="msg-action-btn delete-btn"
-                        title="Hapus pesan"
-                        aria-label="Hapus pesan"
-                        onClick={() => void deleteMessage(message)}
-                      >
-                        🗑
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="reaction-add"
-                      aria-label="Beri reaksi emoji"
-                      onClick={() =>
-                        setReactionFor(reactionFor === `${scrollKey}-${message.id}` ? "" : `${scrollKey}-${message.id}`)
-                      }
-                    >
-                      😊+
-                    </button>
-                    {reactionFor === `${scrollKey}-${message.id}` ? (
-                      <span className="reaction-picker">
-                        {REACTION_EMOJIS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() =>
-                              toggleReaction(message, emoji, `${viewerName}|${viewerSession}`)
-                            }
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </span>
-                    ) : null}
                   </div>
                 </div>
               </div>
             );
-          })
+    });
+  }
+
+  function anonLeftSeparator(atMs: number) {
+    return (
+      <div className="tg-system-notice anon-left-separator" role="status">
+        <span>
+          Pengguna telah meninggalkan Anda • {dateTimeLabel(new Date(atMs).toISOString())}
+        </span>
+      </div>
+    );
+  }
+
+  // Riwayat anonymous satu tampilan dengan chat sekarang: percakapan
+  // lama di atas, dipisah penanda pengguna meninggalkan + tanggal jam.
+  function renderAnonHistory(viewerName: string, scrollKey: string, viewerSession: string) {
+    if (!anonymous || anonHistorySegments.length === 0) return null;
+    return anonHistorySegments.map((segment) => (
+      <div key={`anon-history-${segment.entry.code}`} className="anon-history-segment">
+        {renderMessageList(
+          segment.messages,
+          viewerName,
+          `${scrollKey}-history-${segment.entry.code}`,
+          viewerSession,
+          segment.entry,
         )}
+        {anonLeftSeparator(segment.entry.leftAt || segment.entry.at)}
+      </div>
+    ));
+  }
+
+  function renderMessages(viewerName: string, scrollKey: string, viewerSession: string) {
+    return (
+      <div
+        className="room-messages tg-messages"
+        ref={(el) => {
+          scrollRefs.current[scrollKey] = el;
+        }}
+      >
+        {renderAnonHistory(viewerName, scrollKey, viewerSession)}
+        {anonymous && anonNotice && messages.length <= 4 ? (
+          <>
+            <div className="tg-system-notice" role="status">
+              <span>
+                Pasangan ditemukan • online {flagEmoji(anonNotice.country)}{" "}
+                {countryName(anonNotice.country)}
+              </span>
+            </div>
+            {anonNotice.cross ? (
+              <div className="tg-system-notice cross" role="status">
+                <span>
+                  {flagEmoji(profile.countryCode)} Lintas negara!{" "}
+                  {countryName(profile.countryCode)} ↔ {countryName(anonNotice.country)}{" "}
+                  {flagEmoji(anonNotice.country)}
+                </span>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+        {messages.length === 0 && anonHistorySegments.length === 0 ? (
+          <div className="room-empty">
+            <strong>Belum ada pesan</strong>
+            <p>{anonymous ? "Sapa pasanganmu. Nama & foto disembunyikan." : "Kirim pesan pertama."}</p>
+          </div>
+        ) : (
+          renderMessageList(messages, viewerName, scrollKey, viewerSession)
+        )}
+        {anonymous && anonPartnerLeftAt ? anonLeftSeparator(anonPartnerLeftAt) : null}
         {typingNames.length > 0 ? (
           <div className="room-row theirs tg-row">
             <span className="avatar room-avatar" style={{ background: "#94a3b8" }}>
@@ -2487,16 +2727,26 @@ export default function RoomChat() {
             </div>
             {themeButton}
           </header>
-          <div className="room-messages tg-messages">
+          <div
+            className="room-messages tg-messages"
+            ref={(el) => {
+              scrollRefs.current["anon-waiting"] = el;
+            }}
+          >
+            {renderAnonHistory("Orang Asing", "anon-waiting", anonSessionRef.current)}
             <div className="tg-system-notice" role="status">
               <span>
                 🔍 Mencari pasangan online...
                 {anonOnlineCount !== null ? ` 🟢 ${anonOnlineCount} online sekarang` : ""}
               </span>
             </div>
-            <div className="room-empty">
-              <strong>Menunggu pasangan</strong>
-              <p>Nama & foto disembunyikan. Tetap di halaman ini, pasangan muncul otomatis.</p>
+            {anonHistorySegments.length === 0 ? (
+              <div className="room-empty">
+                <strong>Menunggu pasangan</strong>
+                <p>Nama & foto disembunyikan. Tetap di halaman ini, pasangan muncul otomatis.</p>
+              </div>
+            ) : null}
+            <div className="anon-waiting-actions">
               <button type="button" className="ghost-btn" onClick={() => void stopAnonymous()}>
                 Batal mencari
               </button>
@@ -2577,18 +2827,6 @@ export default function RoomChat() {
                   () => void startAnonymous(),
                 )
               )}
-              {profile.username && settings.anonHistoryForAccounts
-                ? anonHistory.map((entry) => (
-                    <div key={entry.code}>
-                      {homeRow(
-                        "🎭",
-                        "Riwayat anonymous",
-                        `${flagEmoji(entry.partnerCountry)} ${countryName(entry.partnerCountry)} • ${new Date(entry.at).toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} • ketuk untuk baca lagi`,
-                        () => void openAnonHistory(entry),
-                      )}
-                    </div>
-                  ))
-                : null}
               {homeRow("✉️", "Chat pribadi", "Pakai @username teman", () =>
                 setHomePanel(homePanel === "dm" ? "" : "dm"),
                 homePanel === "dm",
@@ -2724,13 +2962,9 @@ export default function RoomChat() {
           </header>
           {lockPanel}
           {onlinePanel}
-          {anonymous && (anonHistoryMode || (presenceReady && othersOnline === 0)) ? (
+          {anonymous && presenceReady && othersOnline === 0 ? (
             <div className="anon-find-bar">
-              <span>
-                {anonHistoryMode
-                  ? "Riwayat anonymous, hanya bisa dibaca."
-                  : "Tidak ada pasangan online."}
-              </span>
+              <span>Tidak ada pasangan online.</span>
               <button type="button" className="primary-btn" onClick={() => void skipAnonymous()}>
                 🔍 Cari pasangan
               </button>
@@ -2744,13 +2978,9 @@ export default function RoomChat() {
             joinedName,
             canSend
               ? "Ketik pesan"
-              : anonHistoryMode
-                ? "Riwayat anonymous, hanya baca"
-                : anonymous
-                  ? "Pasangan sudah keluar"
-                : roomKind === "dm"
-                  ? "Lawan sedang offline"
-                  : "Menunggu yang lain online...",
+              : anonymous
+                ? "Pasangan sudah keluar"
+                : "Lawan sedang offline",
             anonSessionRef.current,
             !canSend,
           )}
@@ -2837,23 +3067,103 @@ export default function RoomChat() {
         </section>
       )}
 
-      {peerLeftPopup && joinedRoom && supabaseReady ? (
+      {actionMenu ? (
+        <div
+          className="wa-popup-backdrop msg-menu-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Aksi pesan"
+          onClick={() => setActionMenu(null)}
+        >
+          <div className="msg-menu" onClick={(event) => event.stopPropagation()}>
+            <p className="msg-menu-preview">
+              {actionMenu.message.recalled
+                ? "🚫 Pesan ini ditarik"
+                : actionMenu.message.kind === "photo"
+                  ? actionMenu.message.body || "📷 Foto"
+                  : actionMenu.message.kind === "voice"
+                    ? "🎤 Pesan suara"
+                    : actionMenu.message.body}
+            </p>
+            <div className="msg-menu-reactions" aria-label="Reaksi emoji">
+              {REACTION_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  aria-label={`Reaksi ${emoji}`}
+                  onClick={() => {
+                    toggleReaction(
+                      actionMenu.message,
+                      emoji,
+                      `${actionMenu.viewerName}|${actionMenu.viewerSession}`,
+                    );
+                    setActionMenu(null);
+                  }}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+            <div className="msg-menu-info">
+              <span>
+                Terkirim {dateTimeLabel(actionMenu.message.created_at)}
+              </span>
+              {actionMenu.mine ? (
+                <span>
+                  {(actionMenu.message.read_by || []).filter(
+                    (mark) =>
+                      !actionMenu.message.sender_session ||
+                      mark.session !== actionMenu.message.sender_session,
+                  ).length > 0
+                    ? `Dibaca ${dateTimeLabel(
+                        (actionMenu.message.read_by || [])[
+                          (actionMenu.message.read_by || []).length - 1
+                        ].at,
+                      )}`
+                    : "Belum dibaca"}
+                </span>
+              ) : null}
+            </div>
+            <div className="msg-menu-actions">
+              {anonymous &&
+              actionMenu.mine &&
+              !actionMenu.message.recalled &&
+              settings.anonAllowRecall ? (
+                <button
+                  type="button"
+                  onClick={() => void recallMessage(actionMenu.message)}
+                >
+                  ↩ Tarik pesan
+                </button>
+              ) : null}
+              {anonymous && actionMenu.mine && settings.anonAllowDelete ? (
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => void deleteMessage(actionMenu.message)}
+                >
+                  🗑 Hapus pesan
+                </button>
+              ) : null}
+              <button type="button" onClick={() => setActionMenu(null)}>
+                Batal
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {peerLeftPopup && joinedRoom && supabaseReady && roomKind !== "room" ? (
         <div className="wa-popup-backdrop" role="alertdialog" aria-modal="true" aria-label="Lawan keluar">
           <div className="wa-popup">
             <div className="wa-popup-icon" aria-hidden="true">👋</div>
-            <h2>
-              {anonymous
-                ? "Pasangan keluar"
-                : roomKind === "dm"
-                  ? "Lawan keluar"
-                  : "Semua pengguna lain keluar"}
-            </h2>
+            <h2>{anonymous ? "Pasangan keluar" : "Lawan keluar"}</h2>
             <p>
               {anonymous
                 ? settings.anonStayAfterPartnerLeaves
                   ? "Pasanganmu sudah keluar. Kamu bisa tetap di sini untuk membaca ulang chat, atau cari pasangan baru."
                   : "Pasanganmu sudah keluar dari room, jadi chat tidak bisa dilanjutkan."
-                : "Tidak ada pengguna lain yang online, jadi pesan tidak bisa dikirim."}
+                : "Lawanmu sedang offline, jadi pesan belum bisa dikirim."}
             </p>
             <div className="wa-popup-actions">
               {anonymous ? (
@@ -2889,8 +3199,8 @@ export default function RoomChat() {
                     type="button"
                     className="primary-btn"
                     onClick={() => {
-                      // Tetap di room: kotak ketik aktif lagi otomatis
-                      // begitu ada pengguna lain yang online.
+                      // Tetap di chat: kotak ketik aktif lagi otomatis
+                      // begitu lawan online lagi.
                       hadPeerRef.current = false;
                       setPeerLeftPopup(false);
                     }}
@@ -2898,7 +3208,7 @@ export default function RoomChat() {
                     Tunggu di sini
                   </button>
                   <button type="button" className="ghost-btn" onClick={leaveRoom}>
-                    Keluar room
+                    Kembali
                   </button>
                 </>
               )}

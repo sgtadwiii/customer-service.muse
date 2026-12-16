@@ -326,22 +326,6 @@ input::placeholder { color: var(--muted); }
   animation: tgIn 0.25s ease both;
 }
 .reaction-chip.mine { border-color: var(--accent); }
-.reaction-add {
-  position: absolute; top: -10px; right: -6px; border: 1px solid var(--border);
-  background: var(--panel-soft); color: var(--text); border-radius: 999px;
-  padding: 1px 7px; font-size: 0.72rem; opacity: 0; transition: opacity 0.15s ease;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.25);
-}
-.room-bubble:hover .reaction-add, .reaction-add:focus { opacity: 1; }
-@media (hover: none) { .reaction-add { opacity: 0.85; } }
-.reaction-picker {
-  position: absolute; top: -40px; right: 0; display: flex; gap: 2px; z-index: 5;
-  background: var(--panel-soft); border: 1px solid var(--border);
-  border-radius: 999px; padding: 4px 6px; box-shadow: var(--shadow);
-  animation: tgIn 0.2s ease both;
-}
-.reaction-picker button { border: 0; background: none; font-size: 1.15rem; padding: 2px; }
-.reaction-picker button:hover { transform: scale(1.25); }
 
 /* Composer ala WhatsApp */
 .composer-wrap { position: relative; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--chat-bg); }
@@ -529,16 +513,6 @@ input::placeholder { color: var(--muted); }
 }
 .view-once-btn small { font-weight: 500; color: var(--muted); }
 .view-once-done, .recalled-text { color: var(--muted); font-style: italic; }
-.msg-action-btn {
-  position: absolute; top: -10px; border: 1px solid var(--border);
-  background: var(--panel); color: var(--text); border-radius: 999px;
-  width: 26px; height: 26px; font-size: 0.72rem; line-height: 1;
-  opacity: 0; transition: opacity 0.15s ease; cursor: pointer; z-index: 2;
-}
-.room-bubble:hover .msg-action-btn, .msg-action-btn:focus-visible { opacity: 1; }
-@media (hover: none) { .msg-action-btn { opacity: 0.85; } }
-.recall-btn { left: -6px; }
-.delete-btn { left: 24px; }
 .admin-settings-grid { display: grid; gap: 12px; }
 .admin-toggle {
   display: flex; align-items: flex-start; gap: 10px; cursor: pointer;
@@ -547,3 +521,48 @@ input::placeholder { color: var(--muted); }
 .admin-toggle input { width: 20px; height: 20px; margin-top: 2px; flex: 0 0 auto; }
 .admin-toggle span { display: grid; gap: 2px; }
 .admin-toggle small { color: var(--muted); line-height: 1.4; }
+
+/* Menu aksi pesan: muncul saat bubble ditahan lama / klik kanan */
+.room-bubble {
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+.msg-menu-backdrop { align-items: end; padding: 0; }
+.msg-menu {
+  width: min(100vw, 480px); margin: 0 auto;
+  background: var(--panel-soft); color: var(--text);
+  border: 1px solid var(--border); border-bottom: 0;
+  border-radius: 22px 22px 0 0; padding: 16px 18px calc(14px + env(safe-area-inset-bottom));
+  box-shadow: var(--shadow); animation: tgIn 0.2s ease both;
+}
+.msg-menu-preview {
+  margin: 0 0 12px; color: var(--muted); line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
+.msg-menu-reactions {
+  display: flex; justify-content: space-around; gap: 4px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 999px; padding: 8px 10px; margin-bottom: 12px;
+}
+.msg-menu-reactions button {
+  border: 0; background: none; font-size: 1.45rem; padding: 2px 4px;
+  border-radius: 999px; cursor: pointer;
+}
+.msg-menu-reactions button:hover { transform: scale(1.2); background: var(--panel-soft); }
+.msg-menu-info {
+  display: grid; gap: 3px; font-size: 0.85rem; color: var(--muted);
+  padding: 0 4px 10px;
+}
+.msg-menu-actions { display: grid; }
+.msg-menu-actions button {
+  border: 0; border-top: 1px solid var(--border); background: none;
+  color: var(--text); text-align: left; font-size: 1rem; font-weight: 600;
+  padding: 14px 4px; cursor: pointer;
+}
+.msg-menu-actions button:hover { background: var(--panel); }
+.msg-menu-actions button.danger { color: #f15c6d; }
+.anon-history-segment { display: contents; }
+.anon-left-separator { margin: 14px 0 10px; }
+.anon-left-separator span { color: var(--muted); font-weight: 600; }
+.anon-waiting-actions { display: flex; justify-content: center; padding: 14px 0 6px; }
