@@ -556,3 +556,220 @@ begin
   end if;
 end
 $$;
+
+-- ============================================================
+-- Diskusi Bersama Admin + centang biru + kendali data admin +
+-- enkripsi end-to-end chat pribadi
+-- (WAJIB jalankan ulang file ini di Supabase SQL Editor).
+--
+-- Room bawaan DISKUSI-ADMIN dibuat otomatis saat pertama diketuk.
+-- Centang biru diatur admin lewat cs_settings.verifiedUsernames.
+-- Kendali data hanya lewat RPC security definer dengan sesi admin.
+--
+-- Enkripsi: chat pribadi dienkripsi di browser peserta (ECDH
+-- P-256 + AES-GCM, kunci privat hanya di browser). Database dan
+-- admin hanya melihat ciphertext; admin TIDAK bisa membaca chat
+-- pribadi terenkripsi. Room grup dan anonymous tidak terenkripsi
+-- end-to-end agar admin bisa memoderasi. Tidak ada pintu belakang.
+-- ============================================================
+
+alter table public.cs_profiles
+  add column if not exists public_key text
+  check (public_key is null or char_length(public_key) <= 2000);
+alter table public.cs_profiles
+  add column if not exists last_seen_at timestamptz;
+
+-- Ciphertext lebih panjang dari teks biasa: longgarkan batas kolom.
+alter table public.cs_room_messages
+  drop constraint if exists cs_room_messages_body_check;
+alter table public.cs_room_messages
+  add constraint cs_room_messages_body_check
+  check (char_length(body) between 1 and 4000);
+alter table public.cs_room_messages
+  drop constraint if exists cs_room_messages_audio_data_check;
+alter table public.cs_room_messages
+  add constraint cs_room_messages_audio_data_check
+  check (audio_data is null or char_length(audio_data) <= 1400000);
+alter table public.cs_room_messages
+  drop constraint if exists cs_room_messages_image_data_check;
+alter table public.cs_room_messages
+  add constraint cs_room_messages_image_data_check
+  check (image_data is null or char_length(image_data) <= 1400000);
+
+grant select, insert, update on public.cs_profiles to anon, authenticated;
+
+-- Ringkasan data untuk halaman admin: pengguna, room, antrean
+-- anonymous, dan statistik. Wajib sesi admin yang sah.
+create or replace function public.cs_admin_overview(p_token_hash text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return null;
+  end if;
+  return jsonb_build_object(
+    'profiles', coalesce((
+      select jsonb_agg(row_to_json(p) order by p.last_seen_at desc nulls last)
+      from (
+        select pr.username, pr.display_name, pr.country_code,
+               (pr.avatar_data <> '') as has_avatar,
+               (pr.public_key is not null and pr.public_key <> '') as has_public_key,
+               pr.created_at, pr.updated_at, pr.last_seen_at,
+               (select count(*) from public.cs_room_messages m
+                 where m.sender_username = pr.username) as message_count
+        from public.cs_profiles pr
+        order by pr.last_seen_at desc nulls last
+        limit 200
+      ) p
+    ), '[]'::jsonb),
+    'rooms', coalesce((
+      select jsonb_agg(row_to_json(r) order by r.last_message_at desc nulls last)
+      from (
+        select rm.code, rm.name,
+               (rm.password_hash is not null) as locked,
+               rm.created_at,
+               (select count(*) from public.cs_room_messages m
+                 where m.room_code = rm.code) as message_count,
+               (select max(m.created_at) from public.cs_room_messages m
+                 where m.room_code = rm.code) as last_message_at
+        from public.cs_rooms rm
+        order by last_message_at desc nulls last
+        limit 200
+      ) r
+    ), '[]'::jsonb),
+    'anonQueue', coalesce((
+      select jsonb_agg(row_to_json(q) order by q.updated_at desc)
+      from (
+        select username, country_code, status, room_code, updated_at
+        from public.cs_anon_queue
+        order by updated_at desc
+        limit 100
+      ) q
+    ), '[]'::jsonb),
+    'stats', jsonb_build_object(
+      'profile_count', (select count(*) from public.cs_profiles),
+      'room_count', (select count(*) from public.cs_rooms),
+      'message_count', (select count(*) from public.cs_room_messages),
+      'anon_message_count', (select count(*) from public.cs_room_messages
+                              where room_code like 'ANON-%'),
+      'anon_room_count', (select count(*) from public.cs_rooms
+                           where code like 'ANON-%')
+    )
+  );
+end;
+$$;
+
+create or replace function public.cs_admin_delete_profile(
+  p_token_hash text,
+  p_username text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return false;
+  end if;
+  delete from public.cs_room_messages where sender_username = p_username;
+  delete from public.cs_anon_queue where username = p_username;
+  delete from public.cs_profiles where username = p_username;
+  return found;
+end;
+$$;
+
+create or replace function public.cs_admin_delete_room(
+  p_token_hash text,
+  p_code text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return false;
+  end if;
+  delete from public.cs_rooms where code = p_code;
+  return found;
+end;
+$$;
+
+-- Hapus riwayat anonymous. p_username null/kosong = semua.
+-- Riwayat milik satu pengguna dikenali dari antrean anonymous-nya
+-- (username + room_code), karena pesan anonymous tanpa username.
+create or replace function public.cs_admin_delete_anon_history(
+  p_token_hash text,
+  p_username text default null
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count integer;
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return -1;
+  end if;
+  if p_username is null or p_username = '' then
+    delete from public.cs_room_messages where room_code like 'ANON-%';
+    get diagnostics v_count = row_count;
+    delete from public.cs_rooms where code like 'ANON-%';
+    delete from public.cs_anon_queue;
+  else
+    delete from public.cs_room_messages
+    where room_code in (
+      select room_code from public.cs_anon_queue
+      where username = p_username and room_code is not null
+    );
+    get diagnostics v_count = row_count;
+    delete from public.cs_rooms
+    where code in (
+      select room_code from public.cs_anon_queue
+      where username = p_username and room_code is not null
+    );
+    delete from public.cs_anon_queue where username = p_username;
+  end if;
+  return v_count;
+end;
+$$;
+
+create or replace function public.cs_admin_cleanup_messages(
+  p_token_hash text,
+  p_ttl_hours integer default 12
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count integer;
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return -1;
+  end if;
+  delete from public.cs_room_messages
+  where created_at < now() - make_interval(hours => greatest(1, least(coalesce(p_ttl_hours, 12), 720)));
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.cs_admin_overview(text) from public;
+revoke all on function public.cs_admin_delete_profile(text, text) from public;
+revoke all on function public.cs_admin_delete_room(text, text) from public;
+revoke all on function public.cs_admin_delete_anon_history(text, text) from public;
+revoke all on function public.cs_admin_cleanup_messages(text, integer) from public;
+grant execute on function public.cs_admin_overview(text) to anon, authenticated;
+grant execute on function public.cs_admin_delete_profile(text, text) to anon, authenticated;
+grant execute on function public.cs_admin_delete_room(text, text) to anon, authenticated;
+grant execute on function public.cs_admin_delete_anon_history(text, text) to anon, authenticated;
+grant execute on function public.cs_admin_cleanup_messages(text, integer) to anon, authenticated;

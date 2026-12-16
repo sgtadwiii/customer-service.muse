@@ -30,6 +30,12 @@ export type AppSettings = {
   anonymousEnabled: boolean;
   /** Pengumuman singkat admin di halaman awal (boleh kosong). */
   announcement: string;
+  /** Username yang diberi centang biru admin terverifikasi. */
+  verifiedUsernames: string[];
+  /** Fitur hapus pesan sendiri di room grup. */
+  groupAllowDelete: boolean;
+  /** Fitur tarik pesan sendiri di room grup. */
+  groupAllowRecall: boolean;
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -43,6 +49,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceEnabled: true,
   anonymousEnabled: true,
   announcement: "",
+  verifiedUsernames: [],
+  groupAllowDelete: true,
+  groupAllowRecall: true,
 };
 
 export const SETTINGS_STORAGE_KEY = "muse-chat-settings-v1";
@@ -65,6 +74,19 @@ export function normalizeSettings(raw: unknown): AppSettings {
     anonymousEnabled: value.anonymousEnabled !== false,
     announcement:
       typeof value.announcement === "string" ? value.announcement.slice(0, 200) : "",
+    verifiedUsernames: Array.isArray(value.verifiedUsernames)
+      ? Array.from(
+          new Set(
+            value.verifiedUsernames
+              .map((item) =>
+                String(item).toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "").slice(0, 24),
+              )
+              .filter((item) => item.length >= 3),
+          ),
+        ).slice(0, 50)
+      : [],
+    groupAllowDelete: value.groupAllowDelete !== false,
+    groupAllowRecall: value.groupAllowRecall !== false,
   };
 }
 

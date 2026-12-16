@@ -37,6 +37,12 @@ import {
   saveProfile,
   type UserProfile,
 } from "@/lib/profile";
+import {
+  decryptFromPeer,
+  encryptForPeer,
+  ensureE2EKeyPair,
+  isEncryptedValue,
+} from "@/lib/e2e";
 
 // Muse Chat Room: chat room real-time ala WhatsApp untuk publik mobile.
 // Layar awal berupa daftar menu/percakapan, lalu masuk ke layar chat penuh
@@ -59,11 +65,22 @@ import {
 //
 // AI tetap bisa dipanggil diam-diam dengan "@ai ..." tanpa ditampilkan di
 // UI publik. Pengaturan AI ada di /admin (dibuka langsung lewat URL).
+//
+// Enkripsi: chat pribadi @username terenkripsi end-to-end (ECDH +
+// AES-GCM di browser, lihat lib/e2e.ts) sehingga server dan admin
+// tidak bisa membaca isinya. Room grup (termasuk Diskusi Bersama
+// Admin) dan chat anonymous TIDAK terenkripsi end-to-end agar admin
+// bisa memoderasi; keterangan ini ditampilkan jelas ke pengguna.
+// Tidak ada label E2E palsu dan tidak ada pintu belakang diam-diam.
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 const DEFAULT_MESSAGE_TTL_MS = DEFAULT_SETTINGS.messageTtlHours * 60 * 60 * 1000;
 const MAX_VOICE_SECONDS = 60;
 const MAX_VOICE_DATA_LENGTH = 950_000;
 const MAX_IMAGE_DATA_LENGTH = 950_000;
+// Room bawaan untuk pengguna yang baru pertama kali masuk dan belum
+// tahu kode room: langsung diajak diskusi bersama admin.
+export const DEFAULT_ROOM_CODE = "DISKUSI-ADMIN";
+export const DEFAULT_ROOM_TITLE = "Diskusi Bersama Admin";
 const EMOJIS = ["😀", "😂", "🥰", "😎", "🤔", "👍", "👏", "🙏", "🔥", "❤️", "🎉", "😢", "😮", "👋", "💯", "✨"];
 const REACTION_EMOJIS = ["❤️", "👍", "😂", "😮", "😢", "🔥"];
 
@@ -318,6 +335,14 @@ function dmRoomCode(a: string, b: string) {
   return `DM-${first}-${second}`.toUpperCase().slice(0, 64);
 }
 
+function VerifiedBadge() {
+  return (
+    <span className="verified-badge" title="Admin terverifikasi" aria-label="Admin terverifikasi">
+      ✓
+    </span>
+  );
+}
+
 export default function RoomChat() {
   const supabaseReady = isSupabaseConfigured();
   const [profile, setProfile] = useState<UserProfile>(() => ({
@@ -328,7 +353,7 @@ export default function RoomChat() {
   }));
   const [profileDraft, setProfileDraft] = useState<UserProfile>(profile);
   const [accountName, setAccountName] = useState("Akun 1");
-  const [roomCode, setRoomCode] = useState("MUSE01");
+  const [roomCode, setRoomCode] = useState("");
   const [joinedRoom, setJoinedRoom] = useState("");
   const [joinedName, setJoinedName] = useState("");
   const [roomKind, setRoomKind] = useState<RoomKind>("room");
@@ -392,6 +417,13 @@ export default function RoomChat() {
   const [presenceReady, setPresenceReady] = useState(false);
   const [peerLeftPopup, setPeerLeftPopup] = useState(false);
   const [anonOnlineCount, setAnonOnlineCount] = useState<number | null>(null);
+  // Chat pribadi terenkripsi end-to-end: username lawan + kunci
+  // publiknya. Kosong = lawan belum punya kunci, pesan tidak dikirim.
+  const [dmTarget, setDmTarget] = useState("");
+  const [dmPeerPublicKey, setDmPeerPublicKey] = useState("");
+  const [decrypted, setDecrypted] = useState<
+    Record<string, { body: string; image_data: string | null; audio_data: string | null }>
+  >({});
 
   const aiName = aiAccount?.name || DEFAULT_AI_NAME;
   const scrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -425,6 +457,8 @@ export default function RoomChat() {
 
   const myDisplayName = profile.displayName || accountName;
   const anonymous = roomKind === "anon";
+  const isVerified = (username?: string) =>
+    Boolean(username && settings.verifiedUsernames.includes(username.toLowerCase()));
   // Pengguna lain yang sedang online di chat ini (bukan kita sendiri).
   const othersOnline = online.filter(
     (entry) => entry.session && entry.session !== anonSessionRef.current,
@@ -437,7 +471,12 @@ export default function RoomChat() {
   peerOnlineRef.current = roomKind === "room" || peerOnline;
   const canSend =
     Boolean(joinedRoom) &&
-    (roomKind === "room" || (peerOnline && !peerLeftPopup));
+    (roomKind === "room" ||
+      (peerOnline &&
+        !peerLeftPopup &&
+        // Chat pribadi terenkripsi: tanpa kunci publik lawan, pesan
+        // tidak dikirim sama sekali (tidak jatuh ke teks biasa).
+        (roomKind !== "dm" || !supabaseReady || Boolean(dmPeerPublicKey))));
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -654,16 +693,41 @@ export default function RoomChat() {
             );
             return;
           }
-          const { error } = await supabase.from("cs_profiles").upsert(
-            {
-              username,
-              display_name: next.displayName,
-              avatar_data: next.avatarData,
-              country_code: next.countryCode,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "username" },
-          );
+          // Kunci publik enkripsi chat pribadi diterbitkan di profil;
+          // kunci privat tetap hanya di browser ini.
+          let publicKey = "";
+          try {
+            publicKey = await ensureE2EKeyPair(username);
+          } catch {
+            publicKey = "";
+          }
+          const profileRow = {
+            username,
+            display_name: next.displayName,
+            avatar_data: next.avatarData,
+            country_code: next.countryCode,
+            updated_at: new Date().toISOString(),
+            last_seen_at: new Date().toISOString(),
+            ...(publicKey ? { public_key: publicKey } : {}),
+          };
+          let { error } = await supabase
+            .from("cs_profiles")
+            .upsert(profileRow, { onConflict: "username" });
+          if (error) {
+            // SQL terbaru belum dijalankan (kolom public_key/last_seen_at
+            // belum ada): simpan profil tanpa kolom baru.
+            const legacy = await supabase.from("cs_profiles").upsert(
+              {
+                username,
+                display_name: next.displayName,
+                avatar_data: next.avatarData,
+                country_code: next.countryCode,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "username" },
+            );
+            error = legacy.error;
+          }
           if (error) {
             setStatus(
               "Profil tersimpan di browser ini.",
@@ -734,6 +798,39 @@ export default function RoomChat() {
     // avatars sengaja tidak jadi dependensi agar tidak loop
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, supabaseReady, anonymous]);
+
+  // Profil yang sudah ada: pastikan kunci enkripsi chat pribadi
+  // terbit dan tandai aktif (last_seen) untuk tabel admin.
+  useEffect(() => {
+    if (!supabaseReady || !profile.username) return;
+    const supabase = getSupabase();
+    if (!supabase) return;
+    let cancelled = false;
+    const publish = async () => {
+      try {
+        const publicKey = await ensureE2EKeyPair(profile.username);
+        if (cancelled) return;
+        await supabase
+          .from("cs_profiles")
+          .update({ public_key: publicKey, last_seen_at: new Date().toISOString() })
+          .eq("username", profile.username);
+      } catch {
+        // Kolom belum ada / browser tanpa crypto: abaikan diam-diam.
+      }
+    };
+    void publish();
+    const timer = setInterval(() => {
+      void supabase
+        .from("cs_profiles")
+        .update({ last_seen_at: new Date().toISOString() })
+        .eq("username", profile.username)
+        .then(() => undefined);
+    }, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [supabaseReady, profile.username]);
 
   // --- Masuk/keluar room generik (room biasa, anonymous, DM) ---
   const joinSpecificRoom = useCallback(
@@ -943,7 +1040,13 @@ export default function RoomChat() {
     setBusy(true);
     setStatus("");
     try {
-      await joinSpecificRoom(code, "room", `Room ${code}`, name, roomPassword);
+      await joinSpecificRoom(
+        code,
+        "room",
+        code === DEFAULT_ROOM_CODE ? DEFAULT_ROOM_TITLE : `Room ${code}`,
+        name,
+        roomPassword,
+      );
       setRoomPassword("");
       localStorage.setItem("cs-muse-room-name", name);
       setAccountName(name);
@@ -963,11 +1066,39 @@ export default function RoomChat() {
     setBusy(true);
     setStatus("");
     try {
-      await joinSpecificRoom(code, "room", `Room ${code}`, name, roomPassword);
+      await joinSpecificRoom(
+        code,
+        "room",
+        code === DEFAULT_ROOM_CODE ? DEFAULT_ROOM_TITLE : `Room ${code}`,
+        name,
+        roomPassword,
+      );
       setRoomPassword("");
       window.history.replaceState(null, "", `?room=${encodeURIComponent(code)}`);
     } catch (error) {
       // Terkunci / salah kata sandi: buka formulir agar kata sandi bisa diisi.
+      setStatus(error instanceof Error ? error.message : "Gagal masuk room.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Room bawaan Diskusi Bersama Admin: ketuk langsung masuk, tanpa
+  // perlu tahu kode. Untuk pengguna yang baru pertama kali datang.
+  async function joinDefaultRoom() {
+    const name = (profile.displayName || accountName).trim() || "Akun 1";
+    setBusy(true);
+    setStatus("");
+    try {
+      await joinSpecificRoom(DEFAULT_ROOM_CODE, "room", DEFAULT_ROOM_TITLE, name, "");
+      localStorage.setItem("cs-muse-room-name", name);
+      setAccountName(name);
+      window.history.replaceState(null, "", `?room=${encodeURIComponent(DEFAULT_ROOM_CODE)}`);
+    } catch (error) {
+      // Bila room bawaan terkunci, buka formulir room agar kata sandi
+      // bisa diisi.
+      setRoomCode(DEFAULT_ROOM_CODE);
+      setHomePanel("room");
       setStatus(error instanceof Error ? error.message : "Gagal masuk room.");
     } finally {
       setBusy(false);
@@ -1023,6 +1154,9 @@ export default function RoomChat() {
     setAnonPartnerLeftAt(null);
     setActionMenu(null);
     setJoinedRoom("");
+    setDmTarget("");
+    setDmPeerPublicKey("");
+    setDecrypted({});
     setHomePanel("");
     setJoinedName("");
     setRoomLocked(false);
@@ -1323,11 +1457,19 @@ export default function RoomChat() {
       if (supabaseReady) {
         const supabase = getSupabase();
         if (supabase) {
-          const { data } = await supabase
+          let { data } = await supabase
             .from("cs_profiles")
-            .select("username, display_name, avatar_data")
+            .select("username, display_name, avatar_data, public_key")
             .eq("username", target)
             .maybeSingle();
+          if (!data) {
+            const legacy = await supabase
+              .from("cs_profiles")
+              .select("username, display_name, avatar_data")
+              .eq("username", target)
+              .maybeSingle();
+            data = legacy.data as typeof data;
+          }
           if (!data) {
             setStatus(`Username @${target} belum ditemukan. Pastikan dia sudah membuat profil.`);
             return;
@@ -1335,10 +1477,15 @@ export default function RoomChat() {
           if (data.avatar_data) {
             setAvatars((prev) => ({ ...prev, [target]: data.avatar_data }));
           }
+          setDmPeerPublicKey(
+            (data as { public_key?: string }).public_key || "",
+          );
         }
       }
       await stopAnonSearch();
       setAnonState("idle");
+      setDmTarget(target);
+      if (!supabaseReady) setDmPeerPublicKey("");
       await joinSpecificRoom(
         dmRoomCode(profile.username, target),
         "dm",
@@ -1582,6 +1729,54 @@ export default function RoomChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, joinedRoom, joinedName, supabaseReady]);
 
+  // Dekripsi pesan chat pribadi di browser ini. Kunci privat tidak
+  // pernah meninggalkan perangkat, jadi hanya dua peserta yang bisa
+  // membaca; admin dan server hanya melihat ciphertext.
+  useEffect(() => {
+    if (roomKind !== "dm" || !dmPeerPublicKey || !profile.username) return;
+    let cancelled = false;
+    void (async () => {
+      for (const message of messages) {
+        if (decrypted[message.id]) continue;
+        if (
+          !isEncryptedValue(message.body) &&
+          !isEncryptedValue(message.image_data) &&
+          !isEncryptedValue(message.audio_data)
+        )
+          continue;
+        try {
+          const body = await decryptFromPeer(profile.username, dmPeerPublicKey, message.body);
+          const image = message.image_data
+            ? await decryptFromPeer(profile.username, dmPeerPublicKey, message.image_data)
+            : null;
+          const audio = message.audio_data
+            ? await decryptFromPeer(profile.username, dmPeerPublicKey, message.audio_data)
+            : null;
+          if (cancelled) return;
+          setDecrypted((prev) => ({
+            ...prev,
+            [message.id]: { body, image_data: image, audio_data: audio },
+          }));
+        } catch {
+          if (cancelled) return;
+          setDecrypted((prev) => ({
+            ...prev,
+            [message.id]: {
+              body: "🔐 Pesan terenkripsi tidak bisa dibuka di browser ini (kunci berbeda).",
+              image_data: null,
+              audio_data: null,
+            },
+          }));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // decrypted sengaja tidak jadi dependensi
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, roomKind, dmPeerPublicKey, profile.username]);
+
   const postMessage = useCallback(
     async (
       senderName: string,
@@ -1608,6 +1803,35 @@ export default function RoomChat() {
       const senderUsername = anonymous ? "" : profile.username;
       const senderSession =
         extra?.sender_session || (supabaseReady ? anonSessionRef.current : "");
+      // Chat pribadi: enkripsi end-to-end di browser sebelum dikirim.
+      // Server/admin hanya menerima ciphertext. Tanpa kunci publik
+      // lawan, pesan ditolak, tidak pernah jatuh ke teks biasa.
+      let outBody = body;
+      let outExtra = extra;
+      if (supabaseReady && roomKind === "dm" && extra?.sender_session !== "ai") {
+        if (!profile.username || !dmPeerPublicKey) {
+          setStatus(
+            "Lawan belum punya kunci enkripsi. Minta dia membuka aplikasi dan menyimpan profil dulu, baru chat pribadi bisa dikirim.",
+          );
+          return null;
+        }
+        try {
+          await ensureE2EKeyPair(profile.username);
+          outBody = await encryptForPeer(profile.username, dmPeerPublicKey, body);
+          outExtra = {
+            ...extra,
+            audio_data: extra?.audio_data
+              ? await encryptForPeer(profile.username, dmPeerPublicKey, extra.audio_data)
+              : extra?.audio_data,
+            image_data: extra?.image_data
+              ? await encryptForPeer(profile.username, dmPeerPublicKey, extra.image_data)
+              : extra?.image_data,
+          };
+        } catch {
+          setStatus("Enkripsi pesan gagal di browser ini. Pesan tidak dikirim.");
+          return null;
+        }
+      }
       if (supabaseReady) {
         const supabase = getSupabase();
         if (!supabase) return null;
@@ -1615,12 +1839,12 @@ export default function RoomChat() {
           room_code: joinedRoom,
           sender_name: senderName,
           sender_username: senderUsername,
-          body,
-          kind: extra?.kind || "text",
-          audio_data: extra?.audio_data || null,
-          audio_duration: extra?.audio_duration || 0,
-          image_data: extra?.image_data || null,
-          view_once: Boolean(extra?.view_once),
+          body: outBody,
+          kind: outExtra?.kind || "text",
+          audio_data: outExtra?.audio_data || null,
+          audio_duration: outExtra?.audio_duration || 0,
+          image_data: outExtra?.image_data || null,
+          view_once: Boolean(outExtra?.view_once),
         };
         let { data, error } = await supabase
           .from("cs_room_messages")
@@ -1656,12 +1880,12 @@ export default function RoomChat() {
         sender_name: senderName,
         sender_username: senderUsername,
         sender_session: senderSession,
-        body,
-        kind: extra?.kind || "text",
-        audio_data: extra?.audio_data || null,
-        audio_duration: extra?.audio_duration || 0,
-        image_data: extra?.image_data || null,
-        view_once: Boolean(extra?.view_once),
+        body: outBody,
+        kind: outExtra?.kind || "text",
+        audio_data: outExtra?.audio_data || null,
+        audio_duration: outExtra?.audio_duration || 0,
+        image_data: outExtra?.image_data || null,
+        view_once: Boolean(outExtra?.view_once),
         viewed_at: null,
         recalled: false,
         reactions: {},
@@ -1673,7 +1897,7 @@ export default function RoomChat() {
       setMessages(all);
       return message;
     },
-    [anonymous, appendMessage, joinedRoom, profile.username, roomKind, supabaseReady],
+    [anonymous, appendMessage, joinedRoom, profile.username, roomKind, supabaseReady, dmPeerPublicKey],
   );
 
   const askAi = useCallback(
@@ -1769,7 +1993,9 @@ export default function RoomChat() {
       return;
     }
     const question = aiQuestionFrom(body);
-    if (question) void askAi(question);
+    if (question && roomKind === "dm") {
+      setStatus("AI tidak dipakai di chat pribadi terenkripsi, agar isi chat tidak keluar ke penyedia AI.");
+    } else if (question) void askAi(question);
   }
 
   async function sendDemoMessage(account: DemoAccount, forceAi = false) {
@@ -1966,10 +2192,10 @@ export default function RoomChat() {
       ].map((message) => ({
         sender: message.sender_name,
         username: message.sender_username || "",
-        body: message.body,
+        body: decrypted[message.id]?.body || message.body,
         kind: message.kind || "text",
-        audioData: message.audio_data || null,
-        imageData: message.image_data || null,
+        audioData: decrypted[message.id]?.audio_data || message.audio_data || null,
+        imageData: decrypted[message.id]?.image_data || message.image_data || null,
         audioDurationSeconds: message.audio_duration || 0,
         reactions: message.reactions || {},
         readBy: message.read_by || [],
@@ -2122,7 +2348,13 @@ export default function RoomChat() {
     historyEntry?: AnonHistoryEntry,
   ) {
     let lastDay = "";
-    return list.map((message) => {
+    return list.map((rawMessage) => {
+            const plain = decrypted[rawMessage.id];
+            const message: RoomMessage = plain
+              ? { ...rawMessage, body: plain.body, image_data: plain.image_data, audio_data: plain.audio_data }
+              : isEncryptedValue(rawMessage.body)
+                ? { ...rawMessage, body: "🔐 Mendekripsi...", image_data: null, audio_data: null }
+                : rawMessage;
             // Kanan = kita, kiri = lawan, ditentukan sesi pengirim
             // (nama bisa sama, terutama "Orang Asing" di anonymous).
             const mine = message.sender_session
@@ -2160,6 +2392,9 @@ export default function RoomChat() {
                     {!mine ? (
                       <strong>
                         {anonymous && !isAi ? "Orang Asing" : message.sender_name}
+                        {!anonymous && isVerified(message.sender_username) ? (
+                          <VerifiedBadge />
+                        ) : null}
                         {!anonymous && message.sender_username ? (
                           <span className="username-tag">@{message.sender_username}</span>
                         ) : null}
@@ -2662,6 +2897,7 @@ export default function RoomChat() {
             </span>
             <span className="online-name">
               {entry.name}
+              {isVerified(entry.username) ? <VerifiedBadge /> : null}
               {entry.name === joinedName ? " (kamu)" : ""} {flagEmoji(entry.country)}
               {entry.username ? <span className="username-tag">@{entry.username}</span> : null}
             </span>
@@ -2769,9 +3005,15 @@ export default function RoomChat() {
               <div className="wa-appbar-title">
                 <h1>Muse Chat</h1>
                 <p>
-                  {profile.username
-                    ? `@${profile.username} ${flagEmoji(profile.countryCode)}`
-                    : "Atur profilmu"}
+                  {profile.username ? (
+                    <>
+                      @{profile.username}
+                      {isVerified(profile.username) ? <VerifiedBadge /> : null}{" "}
+                      {flagEmoji(profile.countryCode)}
+                    </>
+                  ) : (
+                    "Atur profilmu"
+                  )}
                 </p>
               </div>
               {themeButton}
@@ -2786,7 +3028,15 @@ export default function RoomChat() {
             ) : null}
 
             <nav className="wa-list" aria-label="Menu chat">
-              {recentRooms.map((room) => (
+              {homeRow(
+                "🛡️",
+                DEFAULT_ROOM_TITLE,
+                "Baru di sini? Ngobrol bareng admin, tanpa kode",
+                () => void joinDefaultRoom(),
+              )}
+              {recentRooms
+                .filter((room) => room.code !== DEFAULT_ROOM_CODE)
+                .map((room) => (
                 <div key={room.code}>
                   {homeRow(
                     room.locked ? "🔒" : "#",
@@ -2795,7 +3045,7 @@ export default function RoomChat() {
                     () => void joinRecentRoom(room.code),
                   )}
                 </div>
-              ))}
+                ))}
               {homeRow("💬", "Room chat", "Kode sama = room sama", () =>
                 setHomePanel(homePanel === "room" ? "" : "room"),
                 homePanel === "room",
@@ -2855,7 +3105,7 @@ export default function RoomChat() {
                       <input
                         value={roomCode}
                         onChange={(event) => setRoomCode(cleanRoomCode(event.target.value))}
-                        placeholder="MUSE01"
+                        placeholder="mis. KELAS12"
                         maxLength={24}
                       />
                       <button type="button" className="ghost-btn" onClick={() => setRoomCode(makeRoomCode())}>
@@ -2909,6 +3159,7 @@ export default function RoomChat() {
             ) : null}
 
             <footer className="wa-foot">
+              <p>🔐 Chat pribadi terenkripsi end-to-end. Room grup & anonymous bisa dilihat admin untuk moderasi.</p>
               <p>🔒 Pesan hilang setelah {ttlLabel(settings.messageTtlHours)}. Backup sebelum hilang.</p>
               <p className="wa-credit">Developers: sgtadwii</p>
             </footer>
@@ -2970,6 +3221,21 @@ export default function RoomChat() {
               </button>
             </div>
           ) : null}
+          {roomKind === "dm" ? (
+            <div className="encryption-banner" role="status">
+              {dmPeerPublicKey
+                ? "🔐 Chat pribadi terenkripsi end-to-end. Hanya kamu dan lawanmu yang bisa membaca; admin tidak bisa."
+                : "⚠️ Lawan belum punya kunci enkripsi. Minta dia membuka aplikasi dan menyimpan profil dulu. Pesan belum bisa dikirim."}
+            </div>
+          ) : roomKind === "room" ? (
+            <div className="encryption-banner muted" role="status">
+              Room grup tidak terenkripsi end-to-end, admin bisa melihat untuk moderasi.
+            </div>
+          ) : anonymous ? (
+            <div className="encryption-banner muted" role="status">
+              Chat anonymous tidak terenkripsi end-to-end, admin bisa melihat untuk moderasi.
+            </div>
+          ) : null}
           {renderMessages(joinedName, "supabase", anonSessionRef.current)}
           {composer(
             draft,
@@ -2978,9 +3244,11 @@ export default function RoomChat() {
             joinedName,
             canSend
               ? "Ketik pesan"
-              : anonymous
-                ? "Pasangan sudah keluar"
-                : "Lawan sedang offline",
+              : roomKind === "dm" && !dmPeerPublicKey
+                ? "Menunggu kunci enkripsi lawan"
+                : anonymous
+                  ? "Pasangan sudah keluar"
+                  : "Lawan sedang offline",
             anonSessionRef.current,
             !canSend,
           )}
@@ -3080,10 +3348,13 @@ export default function RoomChat() {
               {actionMenu.message.recalled
                 ? "🚫 Pesan ini ditarik"
                 : actionMenu.message.kind === "photo"
-                  ? actionMenu.message.body || "📷 Foto"
+                  ? decrypted[actionMenu.message.id]?.body || "📷 Foto"
                   : actionMenu.message.kind === "voice"
                     ? "🎤 Pesan suara"
-                    : actionMenu.message.body}
+                    : decrypted[actionMenu.message.id]?.body ||
+                      (isEncryptedValue(actionMenu.message.body)
+                        ? "🔐 Pesan terenkripsi"
+                        : actionMenu.message.body)}
             </p>
             <div className="msg-menu-reactions" aria-label="Reaksi emoji">
               {REACTION_EMOJIS.map((emoji) => (
@@ -3125,10 +3396,11 @@ export default function RoomChat() {
               ) : null}
             </div>
             <div className="msg-menu-actions">
-              {anonymous &&
-              actionMenu.mine &&
+              {actionMenu.mine &&
               !actionMenu.message.recalled &&
-              settings.anonAllowRecall ? (
+              ((anonymous && settings.anonAllowRecall) ||
+                (roomKind === "room" && settings.groupAllowRecall) ||
+                roomKind === "dm") ? (
                 <button
                   type="button"
                   onClick={() => void recallMessage(actionMenu.message)}
@@ -3136,7 +3408,10 @@ export default function RoomChat() {
                   ↩ Tarik pesan
                 </button>
               ) : null}
-              {anonymous && actionMenu.mine && settings.anonAllowDelete ? (
+              {actionMenu.mine &&
+              ((anonymous && settings.anonAllowDelete) ||
+                (roomKind === "room" && settings.groupAllowDelete) ||
+                roomKind === "dm") ? (
                 <button
                   type="button"
                   className="danger"

@@ -202,3 +202,91 @@ export async function saveSettingsRemote(value: unknown): Promise<void> {
   }
   if (!data) throw new Error("Sesi admin tidak sah atau kedaluwarsa. Login lagi.");
 }
+
+// --- Kendali data super admin (semua lewat RPC, wajib sesi admin) ---
+
+export type AdminOverview = {
+  profiles: Array<{
+    username: string;
+    display_name: string;
+    country_code: string;
+    has_avatar: boolean;
+    has_public_key: boolean;
+    created_at: string;
+    updated_at: string;
+    last_seen_at: string | null;
+    message_count: number;
+  }>;
+  rooms: Array<{
+    code: string;
+    name: string;
+    locked: boolean;
+    created_at: string;
+    message_count: number;
+    last_message_at: string | null;
+  }>;
+  anonQueue: Array<{
+    username: string;
+    country_code: string;
+    status: string;
+    room_code: string | null;
+    updated_at: string;
+  }>;
+  stats: {
+    profile_count: number;
+    room_count: number;
+    message_count: number;
+    anon_message_count: number;
+    anon_room_count: number;
+  };
+};
+
+async function adminRpc<T>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (!isSupabaseConfigured()) {
+    throw new Error("Kendali data hanya tersedia saat database online aktif.");
+  }
+  const supabase = getSupabase();
+  if (!supabase) throw new Error("Chat belum tersedia saat ini.");
+  const { data, error } = await supabase.rpc(fn, {
+    p_token_hash: await sessionTokenHash(),
+    ...args,
+  });
+  if (error) {
+    throw new Error(
+      "Gagal. Pastikan supabase/schema.sql terbaru sudah dijalankan di Supabase SQL Editor.",
+    );
+  }
+  if (data === false || data === null || data === -1) {
+    throw new Error("Sesi admin tidak sah atau data tidak ditemukan.");
+  }
+  return data as T;
+}
+
+export function fetchAdminOverview(): Promise<AdminOverview> {
+  return adminRpc<AdminOverview>("cs_admin_overview");
+}
+
+/** Hapus profil pengguna beserta pesan yang memakai username itu. */
+export function adminDeleteProfile(username: string): Promise<boolean> {
+  return adminRpc<boolean>("cs_admin_delete_profile", { p_username: username });
+}
+
+/** Hapus room beserta semua pesannya. */
+export function adminDeleteRoom(code: string): Promise<boolean> {
+  return adminRpc<boolean>("cs_admin_delete_room", { p_code: code });
+}
+
+/**
+ * Hapus riwayat anonymous. username kosong = semua riwayat anonymous.
+ * Mengembalikan jumlah pesan yang dihapus.
+ */
+export function adminDeleteAnonHistory(username: string): Promise<number> {
+  return adminRpc<number>("cs_admin_delete_anon_history", {
+    p_username: username || null,
+  });
+}
+
+/** Bersihkan pesan lebih tua dari batas jam aturan admin. */
+export function adminCleanupMessages(ttlHours: number): Promise<number> {
+  return adminRpc<number>("cs_admin_cleanup_messages", { p_ttl_hours: ttlHours });
+}

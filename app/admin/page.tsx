@@ -23,12 +23,18 @@ import {
   type AppSettings,
 } from "@/lib/app-settings";
 import {
+  adminCleanupMessages,
+  adminDeleteAnonHistory,
+  adminDeleteProfile,
+  adminDeleteRoom,
   adminExists,
   createAdminAccount,
   currentAdmin,
+  fetchAdminOverview,
   loginAdmin,
   logoutAdmin,
   saveSettingsRemote,
+  type AdminOverview,
 } from "@/lib/admin-auth";
 import { isSupabaseConfigured } from "@/lib/supabase";
 
@@ -61,6 +67,8 @@ export default function AdminPage() {
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [newAdminUsername, setNewAdminUsername] = useState("");
   const [newAdminPassword, setNewAdminPassword] = useState("");
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [dataBusy, setDataBusy] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -206,6 +214,35 @@ export default function AdminPage() {
       setStatus(error instanceof Error ? error.message : "Login admin gagal.");
     } finally {
       setAuthBusy(false);
+    }
+  }
+
+  async function loadOverview() {
+    setDataBusy(true);
+    try {
+      setOverview(await fetchAdminOverview());
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal memuat data.");
+    } finally {
+      setDataBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (adminUser) void loadOverview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminUser]);
+
+  async function runDataAction(confirmText: string, action: () => Promise<string>) {
+    if (!window.confirm(confirmText)) return;
+    setDataBusy(true);
+    try {
+      setStatus(await action());
+      setOverview(await fetchAdminOverview());
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal menghapus data.");
+    } finally {
+      setDataBusy(false);
     }
   }
 
@@ -482,7 +519,31 @@ export default function AdminPage() {
               "Pilihan foto yang dihapus dari database setelah penerima membukanya.",
             )}
             {toggle("voiceEnabled", "Pesan suara", "Izinkan rekam dan kirim pesan suara.")}
+            {toggle("groupAllowDelete", "Hapus pesan di room grup", "Pengguna bisa menghapus pesan sendiri di room grup untuk semua orang.")}
+            {toggle("groupAllowRecall", "Tarik pesan di room grup", "Pengguna bisa menarik pesan sendiri di room grup.")}
           </div>
+          <label>
+            Username admin terverifikasi (centang biru)
+            <textarea
+              value={settings.verifiedUsernames.join(", ")}
+              onChange={(event) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  verifiedUsernames: event.target.value
+                    .split(/[\s,]+/)
+                    .map((item) => item.replace(/^@+/, "").toLowerCase())
+                    .filter(Boolean),
+                }))
+              }
+              placeholder="mis. sgtadwii, admin"
+              rows={2}
+            />
+            <span className="hint">
+              Pisahkan dengan koma. Username ini tampil dengan centang biru di room
+              Diskusi Bersama Admin, room lain, dan daftar online. Pastikan username
+              profilnya sama persis.
+            </span>
+          </label>
           <label>
             Pengumuman di halaman awal (boleh kosong)
             <input
@@ -498,6 +559,206 @@ export default function AdminPage() {
             {settingsBusy ? "Menyimpan aturan..." : "Simpan aturan web"}
           </button>
         </form>
+      </section>
+
+
+      <section className="room-join card admin-wide">
+        <h2>Kendali data</h2>
+        <p className="hint">
+          Pengguna aktif, list username, dan daftar room. Hapus data di sini
+          permanen dan selalu minta konfirmasi. Chat pribadi terenkripsi
+          end-to-end tidak bisa dibaca admin, isinya hanya ciphertext di
+          database; room grup dan anonymous bisa dimoderasi dari sini.
+        </p>
+        <div className="admin-data-actions">
+          <button type="button" className="ghost-btn" disabled={dataBusy} onClick={() => void loadOverview()}>
+            {dataBusy ? "Memuat..." : "↻ Muat ulang data"}
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={dataBusy}
+            onClick={() =>
+              void runDataAction(
+                `Bersihkan pesan lebih tua dari ${settings.messageTtlHours} jam di semua room?`,
+                async () =>
+                  `${await adminCleanupMessages(settings.messageTtlHours)} pesan lama dibersihkan.`,
+              )
+            }
+          >
+            🧹 Bersihkan pesan lama
+          </button>
+          <button
+            type="button"
+            className="ghost-btn danger-btn"
+            disabled={dataBusy}
+            onClick={() =>
+              void runDataAction(
+                "Hapus SEMUA riwayat chat anonymous dari database? Tindakan ini tidak bisa dibatalkan.",
+                async () =>
+                  `${await adminDeleteAnonHistory("")} pesan anonymous dihapus.`,
+              )
+            }
+          >
+            🗑 Hapus semua riwayat anonymous
+          </button>
+        </div>
+        {overview ? (
+          <>
+            <div className="admin-stats-row">
+              <span>👤 {overview.stats.profile_count} pengguna</span>
+              <span>💬 {overview.stats.room_count} room</span>
+              <span>✉️ {overview.stats.message_count} pesan</span>
+              <span>🎭 {overview.stats.anon_message_count} pesan anonymous</span>
+              <span>🎭 {overview.stats.anon_room_count} room anonymous</span>
+            </div>
+
+            <h3>Pengguna & username</h3>
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Username</th><th>Nama</th><th>Negara</th><th>Status</th>
+                    <th>Pesan</th><th>Terakhir aktif</th><th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.profiles.map((profile) => {
+                    const active =
+                      profile.last_seen_at &&
+                      Date.now() - new Date(profile.last_seen_at).getTime() < 5 * 60 * 1000;
+                    return (
+                      <tr key={profile.username}>
+                        <td>
+                          @{profile.username}
+                          {settings.verifiedUsernames.includes(profile.username) ? (
+                            <span className="verified-badge" title="Admin terverifikasi">✓</span>
+                          ) : null}
+                        </td>
+                        <td>{profile.display_name || "-"}</td>
+                        <td>{profile.country_code}</td>
+                        <td>{active ? "🟢 aktif" : "⚪ tidak aktif"}</td>
+                        <td>{profile.message_count}</td>
+                        <td>
+                          {profile.last_seen_at
+                            ? new Date(profile.last_seen_at).toLocaleString("id-ID")
+                            : "-"}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="ghost-btn mini-btn"
+                            disabled={dataBusy}
+                            onClick={() =>
+                              void runDataAction(
+                                `Hapus riwayat anonymous milik @${profile.username}?`,
+                                async () =>
+                                  `${await adminDeleteAnonHistory(profile.username)} pesan anonymous @${profile.username} dihapus.`,
+                              )
+                            }
+                          >
+                            Hapus riwayat anon
+                          </button>{" "}
+                          <button
+                            type="button"
+                            className="ghost-btn mini-btn danger-btn"
+                            disabled={dataBusy}
+                            onClick={() =>
+                              void runDataAction(
+                                `Hapus pengguna @${profile.username} beserta pesan yang memakai username itu? Tidak bisa dibatalkan.`,
+                                async () => {
+                                  await adminDeleteProfile(profile.username);
+                                  return `Pengguna @${profile.username} dihapus.`;
+                                },
+                              )
+                            }
+                          >
+                            Hapus pengguna
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <h3>Daftar room</h3>
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Kode</th><th>Nama</th><th>Kunci</th><th>Pesan</th>
+                    <th>Pesan terakhir</th><th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.rooms.map((room) => (
+                    <tr key={room.code}>
+                      <td>{room.code}</td>
+                      <td>{room.name || "-"}</td>
+                      <td>{room.locked ? "🔒" : "-"}</td>
+                      <td>{room.message_count}</td>
+                      <td>
+                        {room.last_message_at
+                          ? new Date(room.last_message_at).toLocaleString("id-ID")
+                          : "-"}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="ghost-btn mini-btn danger-btn"
+                          disabled={dataBusy}
+                          onClick={() =>
+                            void runDataAction(
+                              `Hapus room ${room.code} beserta ${room.message_count} pesannya? Tidak bisa dibatalkan.`,
+                              async () => {
+                                await adminDeleteRoom(room.code);
+                                return `Room ${room.code} dihapus.`;
+                              },
+                            )
+                          }
+                        >
+                          Hapus room
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {overview.anonQueue.length > 0 ? (
+              <>
+                <h3>Antrean anonymous sekarang</h3>
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr><th>Username</th><th>Negara</th><th>Status</th><th>Room</th><th>Diperbarui</th></tr>
+                    </thead>
+                    <tbody>
+                      {overview.anonQueue.map((entry, index) => (
+                        <tr key={`${entry.room_code}-${index}`}>
+                          <td>{entry.username ? `@${entry.username}` : "(tamu)"}</td>
+                          <td>{entry.country_code}</td>
+                          <td>{entry.status}</td>
+                          <td>{entry.room_code || "-"}</td>
+                          <td>{new Date(entry.updated_at).toLocaleString("id-ID")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : null}
+          </>
+        ) : (
+          <p className="hint">
+            {dataBusy
+              ? "Memuat data..."
+              : "Data belum dimuat. Bila gagal, jalankan ulang supabase/schema.sql terbaru."}
+          </p>
+        )}
       </section>
 
       <section className="room-join card admin-wide">

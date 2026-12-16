@@ -103,11 +103,39 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   pengumuman halaman awal. Di halaman yang sama ada multi akun
   AI/provider, ganti akun aktif, dan pemakaian token per akun.
 
+## Diskusi Bersama Admin, centang biru, kendali data, enkripsi
+
+- **Diskusi Bersama Admin**: room bawaan di halaman awal, ketuk langsung
+  masuk tanpa kode (kode internal `DISKUSI-ADMIN`). Untuk pengguna yang
+  baru pertama kali datang dan belum tahu kode room.
+- **Centang biru admin**: di `/admin` bagian Aturan web, isi
+  "Username admin terverifikasi" (pisahkan koma). Username itu tampil
+  dengan centang biru di chat dan daftar online. Username profilnya
+  harus sama persis.
+- **Hapus/tarik pesan di room grup**: tahan lama bubble sendiri, sama
+  seperti anonymous. Admin bisa mematikan lewat aturan web.
+- **Kendali data admin**: di `/admin` ada tabel pengguna aktif dan list
+  username, daftar room, antrean anonymous, dan statistik. Admin bisa
+  menghapus pengguna, room, riwayat anonymous (per pengguna atau
+  semua), dan membersihkan pesan lama, semuanya dengan konfirmasi.
+- **Enkripsi end-to-end yang jujur**: chat pribadi `@username`
+  terenkripsi di browser peserta (ECDH P-256 + AES-GCM). Kunci privat
+  hanya di browser masing-masing, kunci publik di profil. Server dan
+  admin hanya melihat ciphertext, jadi **admin tidak bisa membaca chat
+  pribadi terenkripsi**. Room grup (termasuk Diskusi Bersama Admin) dan
+  chat anonymous **tidak** terenkripsi end-to-end agar admin bisa
+  memoderasi; keterangan ini ditampilkan di aplikasi. Metadata (siapa
+  dengan siapa, jam, tanda dibaca) tetap terlihat server. Pindah
+  browser/HP atau hapus data browser berarti pesan pribadi lama tidak
+  bisa dibuka lagi. Bila lawan belum punya kunci enkripsi, pesan
+  pribadi tidak dikirim sama sekali, tidak jatuh ke teks biasa.
+
 ## Cara pakai
 
-1. Buka webnya, ketuk **Room chat**, isi nama dan kode room
-   (misalnya `MUSE01`), lalu **Masuk room**. Untuk mengunci room baru,
-   sekalian isi kata sandi room.
+1. Buka webnya. Baru pertama kali? Ketuk **Diskusi Bersama Admin**,
+   langsung masuk tanpa kode. Room lain: ketuk **Room chat**, isi nama
+   dan kode room (misalnya `KELAS12`), lalu **Masuk room**. Untuk
+   mengunci room baru, sekalian isi kata sandi room.
 2. Pengguna lain membuka web yang sama dan masuk dengan kode yang sama
    (plus kata sandi bila room terkunci).
 3. Layar chat terbuka penuh; tombol ← kembali ke daftar. Kirim teks,

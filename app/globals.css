@@ -566,3 +566,30 @@ input::placeholder { color: var(--muted); }
 .anon-left-separator { margin: 14px 0 10px; }
 .anon-left-separator span { color: var(--muted); font-weight: 600; }
 .anon-waiting-actions { display: flex; justify-content: center; padding: 14px 0 6px; }
+
+/* Centang biru admin terverifikasi + banner enkripsi + tabel admin */
+.verified-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; margin-left: 5px; border-radius: 50%;
+  background: #1d9bf0; color: #fff; font-size: 10px; font-weight: 900;
+  vertical-align: -2px; flex: none;
+}
+.encryption-banner {
+  margin: 8px 12px 0; padding: 8px 12px; border-radius: 12px;
+  background: rgba(0, 168, 132, 0.14); color: var(--text);
+  font-size: 0.82rem; line-height: 1.45; text-align: center;
+}
+.encryption-banner.muted { background: var(--panel-soft); color: var(--muted); }
+.admin-table-wrap { overflow-x: auto; margin-top: 10px; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.admin-table th, .admin-table td {
+  text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border);
+  vertical-align: top; white-space: nowrap;
+}
+.admin-table th { color: var(--muted); font-weight: 700; }
+.admin-data-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.admin-stats-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.admin-stats-row span {
+  background: var(--panel-soft); border: 1px solid var(--border);
+  border-radius: 999px; padding: 6px 12px; font-size: 0.86rem; font-weight: 600;
+}
