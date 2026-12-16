@@ -138,6 +138,10 @@ input::placeholder { color: var(--muted); }
 }
 .wa-head-btn:hover { background: var(--panel-soft); color: var(--text); }
 
+.wa-intro {
+  margin: 0; padding: 12px 16px 4px; color: var(--muted);
+  font-size: 0.88rem; line-height: 1.5;
+}
 .wa-list { display: flex; flex-direction: column; padding: 6px 0; }
 .wa-row {
   display: flex; align-items: center; gap: 14px; width: 100%; text-align: left;
@@ -165,6 +169,9 @@ input::placeholder { color: var(--muted); }
   animation: tgIn 0.25s ease both;
 }
 .wa-foot { margin: auto 0 0; padding: 16px; text-align: center; color: var(--muted); font-size: 0.84rem; }
+.wa-foot p { margin: 0; }
+.wa-credit { margin-top: 6px; font-size: 0.8rem; opacity: 0.75; }
+.wa-welcome .wa-credit { margin-top: 10px; }
 .wa-welcome {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 8px; text-align: center; padding: 32px; background: var(--chat-bg); color: var(--muted);
@@ -468,3 +475,31 @@ input::placeholder { color: var(--muted); }
   .topbar { align-items: flex-start; flex-direction: column; }
   .emoji-picker { grid-template-columns: repeat(6, 1fr); }
 }
+
+/* Bubble kanan-kiri yang tegas: kita di kanan, lawan di kiri. */
+.room-row { width: 100%; justify-content: flex-start; }
+.room-row.mine { justify-content: flex-end; }
+.room-row.theirs { justify-content: flex-start; }
+.room-bubble.theirs { margin-right: auto; }
+.room-bubble.mine { margin-left: auto; }
+.wa-icon-btn.disabled { opacity: 0.4; pointer-events: none; }
+.wa-input-pill input:disabled { color: var(--muted); }
+
+/* Popup lawan keluar */
+.wa-popup-backdrop {
+  position: fixed; inset: 0; z-index: 90;
+  background: rgba(0, 0, 0, 0.62);
+  display: grid; place-items: center; padding: 20px;
+  animation: tgIn 0.2s ease both;
+}
+.wa-popup {
+  width: min(92vw, 380px); text-align: center;
+  background: var(--panel-soft); color: var(--text);
+  border: 1px solid var(--border); border-radius: 22px;
+  padding: 26px 22px 22px; box-shadow: var(--shadow);
+}
+.wa-popup-icon { font-size: 2.6rem; }
+.wa-popup h2 { margin: 10px 0 6px; font-size: 1.18rem; }
+.wa-popup p { margin: 0; color: var(--muted); line-height: 1.55; }
+.wa-popup-actions { display: grid; gap: 10px; margin-top: 20px; }
+.wa-popup-actions .primary-btn, .wa-popup-actions .ghost-btn { width: 100%; padding: 13px 18px; }

@@ -338,3 +338,10 @@ revoke select, insert, update on public.cs_rooms from anon, authenticated;
 grant select (code, name, created_at, password_salt) on public.cs_rooms to anon, authenticated;
 grant insert (code, name, created_at, password_hash, password_salt) on public.cs_rooms to anon, authenticated;
 grant update (name) on public.cs_rooms to anon, authenticated;
+
+-- Identitas sesi tab/browser pengirim: penentu bubble kanan (kita)
+-- dan kiri (lawan), karena di anonymous kedua pihak sama-sama
+-- bernama "Orang Asing". Grant tabel yang sudah ada mencakup
+-- kolom baru ini; policy RLS pesan tidak berubah.
+alter table public.cs_room_messages
+  add column if not exists sender_session text not null default '';

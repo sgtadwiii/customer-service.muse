@@ -43,7 +43,22 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
 - **Profil akun sederhana**: username unik (@username), nama tampilan,
   dan foto profil (dikecilkan otomatis) tampil di room biasa dan chat
   pribadi. Ini klaim username tanpa kata sandi, bukan login aman.
-- **Chat anonymous acak**: tombol cari pasangan memasangkanmu acak
+- **Bubble kanan-kiri**: pesan kita di kanan, pesan lawan di kiri, di
+  room, anonymous, dan chat pribadi. Penentunya identitas sesi
+  pengirim (`sender_session`), bukan nama, karena di anonymous kedua
+  pihak sama-sama "Orang Asing". Header chat hanya menampilkan status
+  online/offline atau jumlah yang online.
+- **Lawan keluar**: di anonymous, bila pasangan keluar/offline muncul
+  popup dan chat tidak bisa dilanjutkan; pilih cari pasangan baru atau
+  kembali. Di room/chat pribadi, popup muncul bila semua pengguna lain
+  keluar; kotak ketik terkunci sampai ada yang online lagi (pilihan
+  "Tunggu di sini" atau keluar room). Masuk room yang masih kosong
+  tidak memunculkan popup, tapi kotak ketik terkunci dengan keterangan
+  menunggu yang lain online. Deteksi memakai presence dengan jeda
+  3,5 detik agar kedip koneksi sesaat tidak dianggap keluar.
+- **Chat anonymous acak**: menu anonymous menampilkan berapa browser
+  yang online sekarang (unik per browser, yang sedang membuka halaman
+  awal/mencari pasangan). Tombol cari pasangan memasangkanmu acak
   dengan pengguna lain yang online, bisa lewati/ganti pasangan dan
   berhenti. Nama dan foto profil tidak ditampilkan, hanya bendera
   negara. Pasangan lintas negara memicu animasi bendera + banner.
