@@ -1,32 +1,24 @@
 "use client";
 
 // Kantor AI 3D (rute /kantor, hanya dimuat saat dibuka).
-// Dasbor gelap: panel kiri daftar tim AI agent (peran, divisi, status
-// Bekerja/Siaga/Rehat), tengah lantai kantor isometrik besar dengan
-// ruangan divisi berkarpet warna, meja komputer, ruang rapat, rak,
-// papan, sofa, tanaman, karakter AI berlabel nama + balon chat tugas/
-// kebutuhan, kanan atas statistik kantor dari data nyata (tugas,
-// pemakaian AI, aktivitas diskusi), dan panel diskusi + meeting.
-//
-// Diskusi kantor memakai room chat biasa berkode KANTOR-AI ("Diskusi
-// Kantor AI") yang dibuat otomatis: pesan yang sama persis dengan room
-// chat utama (tabel cs_room_messages), bukan salinan terpisah. Tag
-// @username/@muse/@ai di panel diskusi memanggil AI agent lewat jalur
-// /api/ai yang sama, jawabannya masuk sebagai pesan room itu juga.
-//
-// Meeting: admin/pengguna memulai meeting dengan topik dan peserta AI
-// pilihan; peserta berkumpul di ruang rapat (balon chat meeting),
-// menanggapi topik bergiliran lewat /api/ai, diskusinya berjalan di
-// room diskusi kantor, dan kesimpulan meeting disimpan sebagai pesan
-// room + catatan di tabel cs_office_meeting_notes (bila SQL migrasi
-// sudah dijalankan) + salinan lokal yang bisa diunduh. Peserta dan
-// topik bawaan diatur admin di /admin bagian Kantor 3D.
+// Layout terang mengikuti referensi pengguna (orisinal, tanpa nama/
+// merek/aset gambar): panel kiri potongan gedung (Rooftop, Ruang
+// kerja, Dapur & ruang makan, Musholla, Parkir & taman) + tombol
+// lihat seluruh gedung + kartu deskripsi, tengah denah lantai kantor
+// isometrik terang dengan ruangan divisi, banyak meja komputer, dan
+// NPC AI yang hidup (duduk bekerja, berjalan antar titik, istirahat
+// mengikuti rutinitas), panel kanan Log kantor (statistik + aktivitas
+// bertimestamp dari data nyata), bilah bawah rutinitas NPC (jeda,
+// rutinitas, makan siang, ke rooftop, waktu salat, kembali kerja,
+// putar, atur ulang, musik).
 //
 // Gedung, divisi, ruangan, penempatan (termasuk merangkap 2 divisi),
-// tugas AI, dan aturan pengarahan kantor pelayanan lobi -> divisi
-// tetap diatur admin dari /admin, tersimpan di Supabase cs_office,
-// berubah realtime di sini. Tampilan CSS isometrik orisinal ringan,
-// tanpa Three.js/WebGL, agar andal di HP.
+// tugas AI, aturan pengarahan pelayanan, customer service chat room,
+// dan bawaan meeting diatur admin dari /admin, tersimpan di Supabase
+// cs_office, berubah realtime di sini. Diskusi kantor memakai room
+// chat KANTOR-AI yang sama dengan chat room utama; meeting berjalan
+// di ruang rapat lewat jalur /api/ai yang sama. CSS isometrik ringan
+// tanpa WebGL agar andal di HP.
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -42,6 +34,7 @@ import {
   fetchOfficeAgents,
   fetchOfficeLayout,
   findMeetingRoom,
+  lobbyAgent,
   placeAgents,
   routeServiceRequest,
   subscribeOfficeLayout,
@@ -85,6 +78,17 @@ type ActiveMeeting = {
   startedAt: string;
 };
 
+type Routine = "kerja" | "jeda" | "makan" | "rooftop" | "salat";
+type AreaId = "rooftop" | "kerja" | "dapur" | "musholla" | "parkir";
+
+const AREAS: Array<{ id: AreaId; icon: string; name: string; desc: string }> = [
+  { id: "rooftop", icon: "🌇", name: "Rooftop", desc: "Teras atap untuk udara segar dan istirahat singkat NPC AI." },
+  { id: "kerja", icon: "🏢", name: "Ruang kerja", desc: "Lantai utama semua divisi: meja komputer, ruang rapat, dan NPC AI yang bekerja." },
+  { id: "dapur", icon: "🍽️", name: "Dapur & ruang makan", desc: "Tempat NPC AI makan siang dan mengobrol santai." },
+  { id: "musholla", icon: "🕌", name: "Musholla", desc: "Ruang salat yang tenang di sudut kantor." },
+  { id: "parkir", icon: "🌳", name: "Parkir & taman", desc: "Area luar gedung dengan pohon dan bangku taman." },
+];
+
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 const NOTES_STORAGE_KEY = "muse-office-meeting-notes-v1";
 
@@ -117,6 +121,38 @@ function clockTime(iso: string): string {
     : "";
 }
 
+function hashCode(text: string): number {
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+  return hash;
+}
+
+/** Titik gerak NPC di dalam ruangan/zona (geser px dari meja). */
+const NPC_SPOTS = [
+  { x: 0, y: 0, pose: "sit" },
+  { x: 52, y: 8, pose: "walk" },
+  { x: -52, y: 14, pose: "walk" },
+  { x: 26, y: 26, pose: "stand" },
+  { x: -24, y: 30, pose: "stand" },
+  { x: 0, y: 0, pose: "sit" },
+] as const;
+
+function npcSpot(key: string, tick: number, routine: Routine) {
+  if (routine === "jeda") return { x: 30, y: 18, pose: "stand" as const };
+  if (routine !== "kerja") {
+    // Di zona istirahat NPC menyebar santai dan bergeser pelan.
+    const index = (hashCode(key) + tick) % 4;
+    return [
+      { x: -36, y: 6, pose: "stand" as const },
+      { x: 36, y: 12, pose: "walk" as const },
+      { x: 0, y: 24, pose: "stand" as const },
+      { x: -12, y: 34, pose: "walk" as const },
+    ][index];
+  }
+  const index = Math.abs(Math.floor(Math.sin(hashCode(key) * 7 + tick * 1.7) * 100)) % NPC_SPOTS.length;
+  return NPC_SPOTS[index];
+}
+
 /** Meja kerja isometrik dengan monitor menyala dan keyboard. */
 function Desk({ empty = false }: { empty?: boolean }) {
   return (
@@ -135,11 +171,15 @@ function Desk({ empty = false }: { empty?: boolean }) {
   );
 }
 
+/** NPC AI: karakter hidup yang duduk, berdiri, dan berjalan. */
 function AgentFigure({
   agent,
   color,
   role,
   bubble,
+  spotKey,
+  tick,
+  routine,
   divisionsCount = 1,
   highlighted = false,
   inMeeting = false,
@@ -149,17 +189,22 @@ function AgentFigure({
   color: string;
   role?: string;
   bubble: string;
+  spotKey: string;
+  tick: number;
+  routine: Routine;
   divisionsCount?: number;
   highlighted?: boolean;
   inMeeting?: boolean;
   onSelect: () => void;
 }) {
   const status = agentStatus(agent);
+  const spot = inMeeting ? { x: 0, y: 0, pose: "sit" as const } : npcSpot(spotKey, tick, routine);
   return (
     <button
       type="button"
       data-office-agent={agent.username}
-      className={`office-agent ${status} ${highlighted ? "highlighted" : ""} ${inMeeting ? "in-meeting" : ""}`}
+      className={`office-agent npc pose-${spot.pose} ${status} ${highlighted ? "highlighted" : ""} ${inMeeting ? "in-meeting" : ""}`}
+      style={{ transform: `translate(${spot.x}px, ${spot.y}px)` }}
       onClick={onSelect}
       title={`${agent.name} @${agent.username}${role ? ` • ${role}` : ""}`}
       aria-label={`${agent.name} @${agent.username}, ${status === "working" ? "sedang bekerja" : "siaga"}. ${bubble}`}
@@ -171,14 +216,16 @@ function AgentFigure({
         {agent.isPrimary ? " ⭐" : ""}
       </span>
       <span className="office-agent-figure" aria-hidden="true">
-        <span className="office-chair" />
+        {spot.pose === "sit" && !inMeeting ? <span className="office-chair" /> : null}
         <span className="office-agent-head" style={{ background: color }}>
           {initials(agent.name)}
         </span>
         <span className="office-agent-body" style={{ background: color }} />
         <span className="office-agent-arm left" style={{ background: color }} />
         <span className="office-agent-arm right" style={{ background: color }} />
-        {inMeeting ? null : <Desk />}
+        <span className="office-agent-leg left" />
+        <span className="office-agent-leg right" />
+        {spot.pose === "sit" && !inMeeting ? <Desk /> : null}
       </span>
       <span className="office-agent-plate">
         <small>@{agent.username}{agent.isPrimary ? " • utama" : ""}</small>
@@ -228,6 +275,8 @@ function TaskList({ tasks }: { tasks: OfficeTask[] }) {
   );
 }
 
+type LogEntry = { at: string; icon: string; text: string };
+
 export default function Office3D() {
   const [layout, setLayout] = useState<OfficeLayout | null>(null);
   const [fromDatabase, setFromDatabase] = useState(false);
@@ -239,9 +288,17 @@ export default function Office3D() {
   const [tilt, setTilt] = useState(4);
   const [zoom, setZoom] = useState(1);
   const [bubbleTick, setBubbleTick] = useState(0);
-  const [teamOpen, setTeamOpen] = useState(true);
+  const [area, setArea] = useState<AreaId>("kerja");
+  const [routine, setRoutine] = useState<Routine>("kerja");
+  const [paused, setPaused] = useState(false);
+  const [autoRoutine, setAutoRoutine] = useState(false);
+  const [musicOn, setMusicOn] = useState(false);
+  const [search, setSearch] = useState("");
+  const [divisionFocus, setDivisionFocus] = useState("");
+  const [sessionLog, setSessionLog] = useState<LogEntry[]>([]);
   const dragRef = useRef<{ x: number; y: number; rotateY: number; tilt: number; moved: boolean } | null>(null);
   const draggedAtRef = useRef(0);
+  const musicRef = useRef<{ ctx: AudioContext; gain: GainNode } | null>(null);
 
   // --- Diskusi kantor (room KANTOR-AI, pesan sama dengan chat room) ---
   const supabaseReady = isSupabaseConfigured();
@@ -275,6 +332,12 @@ export default function Office3D() {
   const [serviceAnswer, setServiceAnswer] = useState<string | null>(null);
   const [bubbleOverride, setBubbleOverride] = useState<Record<string, string>>({});
 
+  const pushLog = useCallback((icon: string, text: string) => {
+    setSessionLog((current) =>
+      [{ at: new Date().toISOString(), icon, text }, ...current].slice(0, 30),
+    );
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void fetchOfficeLayout().then((result) => {
@@ -290,7 +353,6 @@ export default function Office3D() {
       });
     loadAgents();
     const timer = setInterval(loadAgents, 30_000);
-    const bubbleTimer = setInterval(() => setBubbleTick((tick) => tick + 1), 4_000);
     const unsubscribe = subscribeOfficeLayout((next) => {
       setLayout(next);
       setFromDatabase(true);
@@ -298,10 +360,30 @@ export default function Office3D() {
     return () => {
       cancelled = true;
       clearInterval(timer);
-      clearInterval(bubbleTimer);
       unsubscribe();
     };
   }, []);
+
+  // Gerak NPC + gilir balon chat; berhenti saat dijeda.
+  useEffect(() => {
+    if (paused) return;
+    const timer = setInterval(() => setBubbleTick((tick) => tick + 1), 3_000);
+    return () => clearInterval(timer);
+  }, [paused]);
+
+  // Rutinitas otomatis: NPC bergilir kerja -> jeda -> makan -> rooftop.
+  useEffect(() => {
+    if (!autoRoutine) return;
+    const order: Routine[] = ["kerja", "jeda", "makan", "rooftop", "kerja"];
+    let index = 0;
+    const timer = setInterval(() => {
+      index = (index + 1) % order.length;
+      applyRoutine(order[index], true);
+    }, 20_000);
+    return () => clearInterval(timer);
+    // applyRoutine stabil secara perilaku; cukup bergantung autoRoutine.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRoutine]);
 
   // Peserta + topik meeting bawaan dari admin, diterapkan sekali saat
   // tata letak dan daftar AI pertama kali terbaca.
@@ -324,6 +406,16 @@ export default function Office3D() {
     () => new Set(activeMeeting?.participants || []),
     [activeMeeting],
   );
+  // NPC yang sedang di zona istirahat (rutinitas makan/rooftop/salat),
+  // kecuali peserta meeting dan yang sedang menangani pelayanan.
+  const awayUsernames = useMemo(() => {
+    if (routine !== "makan" && routine !== "rooftop" && routine !== "salat") return new Set<string>();
+    return new Set(
+      agents
+        .map((agent) => agent.username)
+        .filter((username) => !meetingUsernames.has(username) && !bubbleOverride[username]),
+    );
+  }, [routine, agents, meetingUsernames, bubbleOverride]);
 
   const stats = useMemo(() => {
     const now = new Date();
@@ -351,18 +443,117 @@ export default function Office3D() {
     return { doneToday, working, standby, rest, lastActivity };
   }, [layout, agents, chatMessages]);
 
+  // Log kantor dari data nyata + aktivitas sesi ini.
+  const logEntries = useMemo<LogEntry[]>(() => {
+    const entries: LogEntry[] = [...sessionLog];
+    for (const message of chatMessages.slice(-14)) {
+      entries.push({
+        at: message.created_at,
+        icon: message.sender_session?.startsWith("ai") ? "🤖" : "💬",
+        text: `${message.sender_name}: ${message.recalled ? "pesan ditarik" : message.body.slice(0, 90)}`,
+      });
+    }
+    for (const agent of agents) {
+      if (agent.lastUsedAt) {
+        entries.push({
+          at: agent.lastUsedAt,
+          icon: "💬",
+          text: `${agent.name} @${agent.username} terakhir menjawab di room`,
+        });
+      }
+    }
+    if (layout) {
+      for (const task of layout.tasks) {
+        if (task.status === "done" && task.completedAt) {
+          entries.push({ at: task.completedAt, icon: "✅", text: `Tugas selesai: ${task.title}` });
+        }
+      }
+    }
+    for (const note of meetingNotes.slice(0, 4)) {
+      entries.push({ at: note.created_at, icon: "📝", text: `Kesimpulan meeting: ${note.topic}` });
+    }
+    return entries
+      .filter((entry) => Number.isFinite(Date.parse(entry.at)))
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+      .slice(0, 24);
+  }, [sessionLog, chatMessages, agents, layout, meetingNotes]);
+
   function bubbleFor(agent: OfficeAiAgent, index: number): string {
     const override = bubbleOverride[agent.username];
     if (override) return override;
     if (activeMeeting && meetingUsernames.has(agent.username)) {
       return `🤝 Meeting: ${activeMeeting.topic.slice(0, 60)}`;
     }
+    if (routine === "makan") return "🍽️ Makan siang dulu ya";
+    if (routine === "rooftop") return "🌇 Udara segar di rooftop";
+    if (routine === "salat") return "🕌 Waktu salat";
+    if (routine === "jeda") return "☕ Jeda sebentar, regangkan badan";
     if (!layout) return "🟡 Siaga, siap ditag 👋";
     const lines = agentBubbleLines(layout, agent);
     return lines[(bubbleTick + index) % lines.length];
   }
 
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function applyRoutine(next: Routine, automatic = false) {
+    setRoutine(next);
+    setPaused(false);
+    const areaFor: Record<Routine, AreaId> = {
+      kerja: "kerja", jeda: "kerja", makan: "dapur", rooftop: "rooftop", salat: "musholla",
+    };
+    setArea(areaFor[next]);
+    const label: Record<Routine, string> = {
+      kerja: "💼 NPC AI kembali kerja di ruang kerja",
+      jeda: "☕ NPC AI jeda sebentar",
+      makan: "🍽️ NPC AI makan siang di dapur & ruang makan",
+      rooftop: "🌇 NPC AI naik ke rooftop",
+      salat: "🕌 NPC AI waktu salat di musholla",
+    };
+    pushLog("🕐", `${label[next]}${automatic ? " (rutinitas otomatis)" : ""}`);
+  }
+
+  function toggleMusic() {
+    if (musicOn) {
+      musicRef.current?.gain.gain.setTargetAtTime(0, musicRef.current.ctx.currentTime, 0.2);
+      const ref = musicRef.current;
+      setTimeout(() => void ref?.ctx.close().catch(() => undefined), 600);
+      musicRef.current = null;
+      setMusicOn(false);
+      pushLog("🎵", "Musik kantor dimatikan");
+      return;
+    }
+    try {
+      const ctx = new AudioContext();
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      gain.gain.setTargetAtTime(0.035, ctx.currentTime, 0.8);
+      gain.connect(ctx.destination);
+      // Pad ambient lembut dari browser (bukan lagu berhak cipta).
+      for (const freq of [220, 277.18, 329.63, 440]) {
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const lfo = ctx.createOscillator();
+        lfo.frequency.value = 0.07 + freq / 4000;
+        const lfoGain = ctx.createGain();
+        lfoGain.gain.value = 0.012;
+        lfo.connect(lfoGain);
+        lfoGain.connect(gain.gain);
+        osc.connect(gain);
+        osc.start();
+        lfo.start();
+      }
+      musicRef.current = { ctx, gain };
+      setMusicOn(true);
+      pushLog("🎵", "Musik ambient kantor diputar");
+    } catch {
+      pushLog("🎵", "Browser tidak mendukung audio ambient");
+    }
+  }
+
+  useEffect(() => () => {
+    void musicRef.current?.ctx.close().catch(() => undefined);
+  }, []);
 
   // --- Chat diskusi kantor ---
   const appendChat = useCallback((message: ChatMessage) => {
@@ -382,7 +573,6 @@ export default function Office3D() {
     chatSessionRef.current =
       sessionStorage.getItem("muse-anon-session") || crypto.randomUUID();
     sessionStorage.setItem("muse-anon-session", chatSessionRef.current);
-    // Catatan meeting lokal (cadangan bila tabel catatan belum ada).
     try {
       const raw = localStorage.getItem(NOTES_STORAGE_KEY);
       if (raw) setMeetingNotes(JSON.parse(raw) as MeetingNote[]);
@@ -396,7 +586,6 @@ export default function Office3D() {
     if (!supabase) return;
     let cancelled = false;
     void (async () => {
-      // Room diskusi kantor dibuat otomatis bila belum ada.
       const { data: existing } = await supabase
         .from("cs_rooms")
         .select("code, password_salt")
@@ -440,7 +629,6 @@ export default function Office3D() {
         setChatMessages((data as ChatMessage[]).slice().reverse());
       }
       setChatReady(true);
-      // Catatan meeting bersama dari database bila tabelnya sudah ada.
       const notes = await supabase
         .from("cs_office_meeting_notes")
         .select("id, topic, conclusion, participants, created_at")
@@ -586,7 +774,6 @@ export default function Office3D() {
       setChatDraft(body);
       return;
     }
-    // Tag @muse/@ai/@username memanggil AI agent itu di diskusi.
     const tags = ["muse", "ai", ...agents.map((agent) => agent.username)];
     const match = body.match(new RegExp(`@(${tags.join("|")})\\b`, "i"));
     if (!match) return;
@@ -629,20 +816,21 @@ export default function Office3D() {
     if (!topic || participants.length === 0 || meetingBusy) return;
     setMeetingConclusion("");
     setChatError("");
+    setRoutine("kerja");
+    setArea("kerja");
     const meeting: ActiveMeeting = {
       topic,
       participants: participants.map((agent) => agent.username),
       startedAt: new Date().toISOString(),
     };
     setActiveMeeting(meeting);
+    pushLog("🤝", `Meeting dimulai: ${topic} (${participants.length} peserta)`);
     setMeetingBusy("Peserta berkumpul di ruang rapat…");
     await postChat(
       `🤝 Meeting dimulai di ${meetingRoom?.room.name || "ruang rapat"} — Topik: ${topic} • ` +
       `Peserta: ${participants.map((agent) => `@${agent.username}`).join(" ")}`,
     );
     await wait(900);
-    // Peserta menanggapi topik bergiliran; pendapat sebelumnya ikut
-    // terbaca lewat riwayat diskusi yang dikirim ke /api/ai.
     for (const agent of participants) {
       setMeetingBusy(`${agent.name} menyampaikan pendapat…`);
       setBubbleOverride({ [agent.username]: "🤝 Menyampaikan pendapat di meeting…" });
@@ -717,10 +905,11 @@ export default function Office3D() {
         return next;
       });
       setNotesFromDatabase((current) => current || savedToDatabase);
+      pushLog("📝", `Kesimpulan meeting disimpan: ${note.topic}`);
       if (!savedToDatabase && supabaseReady) {
         setChatError(
           "Kesimpulan tersimpan di room diskusi dan browser ini. Agar catatan meeting " +
-          "tersimpan bersama di database, admin menjalankan supabase/update-2026-12-17-kantor-dasbor.sql.",
+          "tersimpan bersama di database, admin menjalankan supabase/update-2026-12-17-kantor-cs.sql.",
         );
       }
     } catch (error) {
@@ -733,6 +922,7 @@ export default function Office3D() {
   async function endMeeting() {
     if (!activeMeeting) return;
     await postChat(`🏁 Meeting "${activeMeeting.topic}" selesai. Peserta kembali ke meja masing-masing.`);
+    pushLog("🏁", `Meeting selesai: ${activeMeeting.topic}`);
     setActiveMeeting(null);
     setMeetingBusy("");
     setBubbleOverride({});
@@ -758,7 +948,8 @@ export default function Office3D() {
     setServiceBusy(true);
     setServiceAnswer(null);
     setServiceStages([]);
-    const lobbyOfficer = agents.find((agent) => agent.isPrimary) || agents[0] || null;
+    setRoutine("kerja");
+    const lobbyOfficer = lobbyAgent(layout, agents);
     const route = routeServiceRequest(layout, placed, text);
     const handler = route.agent || lobbyOfficer;
     const stages: string[] = [];
@@ -773,6 +964,7 @@ export default function Office3D() {
       pushStage(
         `📥 Lobi menerima permintaan${lobbyOfficer ? ` (disambut ${lobbyOfficer.name} @${lobbyOfficer.username})` : ""}.`,
       );
+      pushLog("📥", `Permintaan pelayanan masuk ke lobi: ${text.slice(0, 70)}`);
       await wait(1100);
       if (lobbyOfficer) {
         setBubbleOverride({
@@ -782,6 +974,7 @@ export default function Office3D() {
       pushStage(
         `🧭 Diklasifikasi sebagai "${route.ruleLabel}"${route.matchedKeyword ? ` (kata kunci: ${route.matchedKeyword})` : ""} → diteruskan ke divisi ${route.division.icon} ${route.division.name}.`,
       );
+      pushLog("➡️", `Diteruskan ke divisi ${route.division.name} (${route.ruleLabel})`);
       await wait(1100);
       if (!handler) {
         pushStage("⚠️ Belum ada AI agent aktif yang bisa menangani. Admin mengaktifkan AI di halaman admin.");
@@ -820,6 +1013,7 @@ export default function Office3D() {
       }
       setBubbleOverride({ [handler.username]: "✅ Selesai! Silakan cek jawabannya" });
       pushStage(`✅ Selesai ditangani divisi ${route.division.name}.`);
+      pushLog("✅", `Permintaan selesai ditangani divisi ${route.division.name}`);
       setServiceAnswer(data.reply);
       setServiceText("");
       void fetchOfficeAgents().then(setAgents);
@@ -886,99 +1080,226 @@ export default function Office3D() {
     return placed.find((item) => item.agent.username === agent.username)?.division.color || "#64748b";
   }
 
-  return (
-    <main className="office-page office-dashboard">
-      <header className="office-dash-head">
-        <div>
-          <p className="office-dash-eyebrow">KANTOR AI 3D</p>
-          <h1>{layout?.title || "Kantor AI"}</h1>
+  const awayAgents = agents.filter((agent) => awayUsernames.has(agent.username));
+  const areaInfo = AREAS.find((item) => item.id === area) || AREAS[1];
+  const focusedDivision = layout?.divisions.find((d) => d.id === divisionFocus) || null;
+  const searchResults = search.trim()
+    ? agents.filter((agent) =>
+        `${agent.name} ${agent.username}`.toLowerCase().includes(search.trim().toLowerCase()))
+    : [];
+
+  function zoneSection(zoneId: AreaId, title: string, hint: string, furniture: React.ReactNode) {
+    const info = AREAS.find((item) => item.id === zoneId);
+    const here = area === zoneId ? awayAgents : [];
+    return (
+      <section
+        key={zoneId}
+        data-office-area={zoneId}
+        className={`office-zone zone-${zoneId} ${area === zoneId ? "focused" : ""}`}
+        aria-label={title}
+      >
+        <div className="office-zone-head">
+          <strong>{info?.icon} {title}</strong>
+          <small>{hint}</small>
         </div>
-        <div className="office-dash-head-actions">
-          <span className="office-live-dot" aria-hidden="true" />
-          <span>{loaded ? `${agents.length} agent aktif` : "Memuat…"}</span>
-          <Link className="room-back-link" href="/">← Ke chat room</Link>
+        <div className="office-zone-body">
+          {furniture}
+          <div className="office-zone-agents">
+            {here.map((agent, index) => (
+              <AgentFigure
+                key={agent.username}
+                agent={agent}
+                color={agentColor(agent)}
+                bubble={bubbleFor(agent, index)}
+                spotKey={`${agent.username}@${zoneId}`}
+                tick={bubbleTick}
+                routine={routine}
+                divisionsCount={layout ? agentDivisions(layout, placed, agent).length : 1}
+                highlighted={highlight === agent.username}
+                onSelect={() => guardClick(() => selectAgent(agent))}
+              />
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <main className="office-page office-light">
+      <header className="office-topbar">
+        <div className="office-brand">
+          <span className="office-brand-mark" aria-hidden="true">🏢</span>
+          <div>
+            <h1>{layout?.title || "Kantor AI"}</h1>
+            <p>Kantor AI 3D • NPC agent per divisi</p>
+          </div>
+        </div>
+        <div className="office-search">
+          <input
+            value={search}
+            placeholder="Cari nama NPC AI…"
+            aria-label="Cari nama NPC AI"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          {searchResults.length > 0 ? (
+            <div className="office-search-results">
+              {searchResults.map((agent) => (
+                <button
+                  key={agent.username}
+                  type="button"
+                  onClick={() => { setSearch(""); selectAgent(agent); }}
+                >
+                  <span style={{ background: agentColor(agent) }}>{initials(agent.name)}</span>
+                  {agent.name} <small>@{agent.username} • {agentRoleLine(agent)}</small>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        <div className="office-topbar-actions">
+          <span className="office-live-pill">
+            <i aria-hidden="true" /> {loaded ? `${agents.length} NPC aktif` : "Memuat…"}
+          </span>
+          <Link className="office-top-link" href="/">← Chat room</Link>
+          <Link className="office-top-link strong" href={`/?room=${OFFICE_DISCUSSION_ROOM_CODE}`}>
+            Diskusi kantor
+          </Link>
         </div>
       </header>
 
-      <div className="office-dash-grid">
-        {/* Panel kiri: tim agent */}
-        <aside className="office-team" aria-label="Tim AI agent">
-          <button
-            type="button"
-            className="office-team-head"
-            aria-expanded={teamOpen}
-            onClick={() => setTeamOpen((open) => !open)}
-          >
-            <span>TIM AGENT</span>
-            <small>{agents.length} agent {teamOpen ? "▾" : "▸"}</small>
-          </button>
-          {teamOpen ? (
-            <div className="office-team-list">
-              {!loaded ? <p className="office-team-empty">Memuat tim…</p> : null}
-              {loaded && agents.length === 0 ? (
-                <p className="office-team-empty">
-                  Belum ada AI agent aktif. Admin mengaktifkan AI di halaman admin.
-                </p>
-              ) : null}
+      <div className="office-layout">
+        {/* Panel kiri: potongan gedung + kartu deskripsi */}
+        <aside className="office-left" aria-label="Potongan gedung">
+          <section className="office-card office-building-slice">
+            <h2>Potongan gedung</h2>
+            <div className="office-slice-list">
+              {AREAS.map((item) => {
+                const count = item.id === "kerja"
+                  ? agents.length - awayAgents.length
+                  : area === item.id ? awayAgents.length : 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`office-slice ${area === item.id ? "active" : ""}`}
+                    onClick={() => {
+                      setArea(item.id);
+                      document
+                        .querySelector(`[data-office-area="${item.id}"]`)
+                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }}
+                  >
+                    <span className={`office-slice-slab slab-${item.id}`} aria-hidden="true">
+                      <i /><i /><i />
+                    </span>
+                    <span className="office-slice-meta">
+                      <strong>{item.icon} {item.name}</strong>
+                      <small>{count} NPC di sini</small>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="office-whole-btn"
+              onClick={() => {
+                setArea("kerja");
+                setDivisionFocus("");
+                setRotateY(-6);
+                setTilt(4);
+                setZoom(0.82);
+                pushLog("🏢", "Melihat seluruh gedung");
+              }}
+            >
+              Lihat seluruh gedung
+            </button>
+            {layout ? (
+              <p className="office-slice-buildings">
+                {layout.buildings.map((b) => `${b.name} (${b.floors} lantai, ${b.rooms.length} ruangan)`).join(" • ")}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="office-card office-desc" aria-label="Deskripsi area dan divisi">
+            <p className="office-desc-eyebrow">{layout?.title || "Kantor AI"}</p>
+            <h2>{focusedDivision ? `${focusedDivision.icon} Divisi ${focusedDivision.name}` : "Ruang untuk semua divisi"}</h2>
+            <p>
+              {focusedDivision
+                ? `NPC AI divisi ${focusedDivision.name} bekerja di ruangan berkarpet warna divisi ini. ` +
+                  `Bertugas: ${placed.filter((item) => item.division.id === focusedDivision.id).map((item) => `@${item.agent.username}`).join(", ") || "belum ada AI ditempatkan admin"}.`
+                : `${areaInfo.icon} ${areaInfo.name}: ${areaInfo.desc} ` +
+                  "Klik NPC AI untuk info dan tugasnya, klik divisi di bawah untuk menyorot ruangannya."}
+            </p>
+            {layout ? (
+              <div className="office-division-chips">
+                {layout.divisions.map((division) => (
+                  <button
+                    key={division.id}
+                    type="button"
+                    className={divisionFocus === division.id ? "active" : ""}
+                    style={{ ["--division" as string]: division.color }}
+                    onClick={() =>
+                      setDivisionFocus((current) => (current === division.id ? "" : division.id))
+                    }
+                  >
+                    <i style={{ background: division.color }} aria-hidden="true" />
+                    {division.icon} {division.name}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="office-team-mini" aria-label="Tim NPC AI">
               {agents.map((agent) => {
                 const status = layout ? agentDisplayStatus(layout, agent) : "rest";
-                const inMeeting = meetingUsernames.has(agent.username);
                 return (
                   <button
                     key={agent.username}
                     type="button"
-                    className={`office-team-item ${highlight === agent.username ? "selected" : ""}`}
+                    className={highlight === agent.username ? "selected" : ""}
                     onClick={() => selectAgent(agent)}
                   >
                     <span className="office-team-avatar" style={{ background: agentColor(agent) }}>
                       {initials(agent.name)}
                       <i className={`office-agent-dot ${status === "working" ? "working" : status}`} />
                     </span>
-                    <span className="office-team-meta">
+                    <span>
                       <strong>{agent.name}{agent.isPrimary ? " ⭐" : ""}</strong>
-                      <small>{agentRoleLine(agent)}</small>
-                      <small>@{agent.username}</small>
-                    </span>
-                    <span className={`office-status-pill ${status}`}>
-                      {inMeeting ? "🤝 Meeting" : OFFICE_AGENT_STATUS_LABEL[status]}
+                      <small>
+                        {agentRoleLine(agent)} •{" "}
+                        {meetingUsernames.has(agent.username)
+                          ? "🤝 Meeting"
+                          : OFFICE_AGENT_STATUS_LABEL[status]}
+                      </small>
                     </span>
                   </button>
                 );
               })}
+              {loaded && agents.length === 0 ? (
+                <p className="office-team-empty">
+                  Belum ada AI agent aktif. Admin mengaktifkan AI di halaman admin.
+                </p>
+              ) : null}
             </div>
-          ) : null}
-          {layout ? (
-            <div className="office-team-legend" aria-label="Divisi">
-              {layout.divisions.map((division) => (
-                <span key={division.id}>
-                  <i style={{ background: division.color }} aria-hidden="true" />
-                  {division.icon} {division.name}
-                </span>
-              ))}
-            </div>
-          ) : null}
+          </section>
         </aside>
 
-        {/* Tengah: lantai kantor isometrik */}
-        <section className="office-stage" aria-label="Lantai kantor">
+        {/* Tengah: denah lantai kantor isometrik terang */}
+        <section className="office-stage" aria-label="Denah lantai kantor">
           <div className="office-stage-bar">
             <span>
               {activeMeeting
-                ? `🤝 Meeting berlangsung di ${meetingRoom?.room.name || "ruang rapat"}: ${activeMeeting.topic}`
-                : "Seret untuk memutar • klik agent atau ruangan untuk info"}
+                ? `🤝 Meeting di ${meetingRoom?.room.name || "ruang rapat"}: ${activeMeeting.topic}`
+                : paused
+                  ? "⏸ NPC dijeda — tekan Lanjut di bilah bawah"
+                  : "Seret untuk memutar • klik NPC AI atau ruangan untuk info"}
             </span>
             <span className="office-stage-controls">
-              <button type="button" className="mini-btn" onClick={() => setRotateY((v) => Math.max(-24, v - 8))}>⟲</button>
-              <button type="button" className="mini-btn" onClick={() => setRotateY((v) => Math.min(24, v + 8))}>⟳</button>
-              <button type="button" className="mini-btn" onClick={() => setZoom((v) => Math.max(0.6, +(v - 0.12).toFixed(2)))}>−</button>
-              <button type="button" className="mini-btn" onClick={() => setZoom((v) => Math.min(1.4, +(v + 0.12).toFixed(2)))}>+</button>
-              <button
-                type="button"
-                className="mini-btn"
-                onClick={() => { setRotateY(-6); setTilt(4); setZoom(1); }}
-              >
-                Reset
-              </button>
+              <button type="button" className="mini-btn" aria-label="Putar kiri" onClick={() => setRotateY((v) => Math.max(-24, v - 8))}>⟲</button>
+              <button type="button" className="mini-btn" aria-label="Putar kanan" onClick={() => setRotateY((v) => Math.min(24, v + 8))}>⟳</button>
+              <button type="button" className="mini-btn" aria-label="Perkecil" onClick={() => setZoom((v) => Math.max(0.55, +(v - 0.12).toFixed(2)))}>−</button>
+              <button type="button" className="mini-btn" aria-label="Perbesar" onClick={() => setZoom((v) => Math.min(1.4, +(v + 0.12).toFixed(2)))}>+</button>
             </span>
           </div>
 
@@ -997,131 +1318,168 @@ export default function Office3D() {
                 style={{ transform: `rotateX(${tilt}deg) rotateY(${rotateY}deg) scale(${zoom})` }}
               >
                 <div className="office-floorplan">
-                  {layout.buildings.map((building) => (
-                    <section key={building.id} className="office-wing" aria-label={building.name}>
-                      <div className="office-wing-head">
-                        <strong>{building.name}</strong>
-                        <small>{building.floors} lantai • {building.rooms.length} ruangan</small>
-                      </div>
-                      <div className="office-rooms">
-                        {building.rooms.map((room) => {
-                          const division =
-                            layout.divisions.find((d) => d.id === room.divisionId) ||
-                            layout.divisions[0];
-                          const isMeetingRoom =
-                            meetingRoom?.building.id === building.id
-                            && meetingRoom?.room.id === room.id;
-                          const roomAgents = placed.filter(
-                            (item) =>
-                              item.building.id === building.id
-                              && item.room.id === room.id
-                              // Peserta meeting berkumpul di ruang rapat.
-                              && !(activeMeeting && meetingUsernames.has(item.agent.username)),
-                          );
-                          const meetingAgents = isMeetingRoom && activeMeeting
-                            ? agents.filter((agent) => meetingUsernames.has(agent.username))
-                            : [];
-                          return (
-                            <div
-                              key={room.id}
-                              className={`office-room ${isMeetingRoom ? "meeting-room" : ""} ${meetingAgents.length ? "meeting-live" : ""}`}
-                              style={{ ["--division" as string]: division.color }}
-                            >
-                              <RoomFurniture meeting={isMeetingRoom} />
-                              <button
-                                type="button"
-                                className="office-room-head"
-                                onClick={() =>
-                                  guardClick(() =>
-                                    setSelection({
-                                      kind: "room",
-                                      buildingName: building.name,
-                                      roomName: room.name,
-                                      divisionName: division.name,
-                                      floor: room.floor,
-                                      agents: placed.filter(
-                                        (item) => item.building.id === building.id && item.room.id === room.id,
-                                      ),
-                                    }),
-                                  )
-                                }
-                              >
-                                <span aria-hidden="true">{isMeetingRoom ? "🤝" : division.icon}</span>
-                                <span className="office-room-name">{room.name}</span>
-                                <small>{division.name} • L{room.floor}</small>
-                              </button>
-                              <div className="office-room-agents">
-                                {meetingAgents.map((agent, index) => (
-                                  <AgentFigure
-                                    key={`meeting-${agent.username}`}
-                                    agent={agent}
-                                    color={agentColor(agent)}
-                                    bubble={bubbleFor(agent, index)}
-                                    divisionsCount={agentDivisions(layout, placed, agent).length}
-                                    highlighted={highlight === agent.username}
-                                    inMeeting
-                                    onSelect={() => guardClick(() => selectAgent(agent))}
-                                  />
-                                ))}
-                                {roomAgents.map((item, index) => (
-                                  <AgentFigure
-                                    key={item.agent.username}
-                                    agent={item.agent}
-                                    color={division.color}
-                                    role={item.role}
-                                    bubble={bubbleFor(item.agent, index)}
-                                    divisionsCount={agentDivisions(layout, placed, item.agent).length}
-                                    highlighted={highlight === item.agent.username}
-                                    onSelect={() =>
-                                      guardClick(() => {
-                                        setHighlight(item.agent.username);
-                                        setSelection({ kind: "agent", placed: item });
-                                      })
-                                    }
-                                  />
-                                ))}
-                                {meetingAgents.length === 0 && roomAgents.length === 0 ? (
-                                  <span className="office-empty-desk" aria-hidden="true">
-                                    {isMeetingRoom ? (
-                                      <small>Meja rapat siap dipakai meeting</small>
-                                    ) : (
-                                      <>
-                                        <Desk empty />
-                                        <small>Meja kosong</small>
-                                      </>
-                                    )}
-                                  </span>
-                                ) : null}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
+                  {zoneSection("rooftop", "Rooftop", "teras atap • tanaman • bangku", (
+                    <>
+                      <span className="office-zone-plant" aria-hidden="true"><i /><i /><i /></span>
+                      <span className="office-zone-bench" aria-hidden="true" />
+                      <span className="office-zone-plant right" aria-hidden="true"><i /><i /><i /></span>
+                    </>
                   ))}
 
-                  {lobby.some((agent) => !(activeMeeting && meetingUsernames.has(agent.username))) ? (
-                    <section className="office-wing office-lobby-wing" aria-label="Lobi">
-                      <div className="office-wing-head">
-                        <strong>🛋️ Lobi</strong>
-                        <small>AI aktif belum ditempatkan admin</small>
-                      </div>
-                      <div className="office-lobby-agents">
-                        {lobby
-                          .filter((agent) => !(activeMeeting && meetingUsernames.has(agent.username)))
-                          .map((agent, index) => (
-                            <AgentFigure
-                              key={agent.username}
-                              agent={agent}
-                              color="#64748b"
-                              bubble={bubbleFor(agent, index + 1)}
-                              highlighted={highlight === agent.username}
-                              onSelect={() => guardClick(() => selectAgent(agent))}
-                            />
-                          ))}
-                      </div>
-                    </section>
-                  ) : null}
+                  <div data-office-area="kerja" className={`office-work-area ${area === "kerja" ? "focused" : ""}`}>
+                    {layout.buildings.map((building) => (
+                      <section key={building.id} className="office-wing" aria-label={building.name}>
+                        <div className="office-wing-head">
+                          <strong>{building.name}</strong>
+                          <small>{building.floors} lantai • {building.rooms.length} ruangan</small>
+                        </div>
+                        <div className="office-rooms">
+                          {building.rooms.map((room) => {
+                            const division =
+                              layout.divisions.find((d) => d.id === room.divisionId) ||
+                              layout.divisions[0];
+                            const isMeetingRoom =
+                              meetingRoom?.building.id === building.id
+                              && meetingRoom?.room.id === room.id;
+                            const roomAgents = placed.filter(
+                              (item) =>
+                                item.building.id === building.id
+                                && item.room.id === room.id
+                                && !awayUsernames.has(item.agent.username)
+                                && !(activeMeeting && meetingUsernames.has(item.agent.username)),
+                            );
+                            const meetingAgents = isMeetingRoom && activeMeeting
+                              ? agents.filter((agent) => meetingUsernames.has(agent.username))
+                              : [];
+                            const emptyDesks = isMeetingRoom ? 0 : Math.max(2, 5 - roomAgents.length);
+                            return (
+                              <div
+                                key={room.id}
+                                className={`office-room ${isMeetingRoom ? "meeting-room" : ""} ${meetingAgents.length ? "meeting-live" : ""} ${divisionFocus && divisionFocus !== division.id ? "dimmed" : ""} ${divisionFocus === division.id ? "division-focused" : ""}`}
+                                style={{ ["--division" as string]: division.color }}
+                              >
+                                <RoomFurniture meeting={isMeetingRoom} />
+                                <button
+                                  type="button"
+                                  className="office-room-head"
+                                  onClick={() =>
+                                    guardClick(() =>
+                                      setSelection({
+                                        kind: "room",
+                                        buildingName: building.name,
+                                        roomName: room.name,
+                                        divisionName: division.name,
+                                        floor: room.floor,
+                                        agents: placed.filter(
+                                          (item) => item.building.id === building.id && item.room.id === room.id,
+                                        ),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <span aria-hidden="true">{isMeetingRoom ? "🤝" : division.icon}</span>
+                                  <span className="office-room-name">{room.name}</span>
+                                  <small>{division.name} • L{room.floor}</small>
+                                </button>
+                                <div className="office-room-agents">
+                                  {meetingAgents.map((agent, index) => (
+                                    <AgentFigure
+                                      key={`meeting-${agent.username}`}
+                                      agent={agent}
+                                      color={agentColor(agent)}
+                                      bubble={bubbleFor(agent, index)}
+                                      spotKey={`${agent.username}@meeting`}
+                                      tick={bubbleTick}
+                                      routine="kerja"
+                                      divisionsCount={agentDivisions(layout, placed, agent).length}
+                                      highlighted={highlight === agent.username}
+                                      inMeeting
+                                      onSelect={() => guardClick(() => selectAgent(agent))}
+                                    />
+                                  ))}
+                                  {roomAgents.map((item, index) => (
+                                    <AgentFigure
+                                      key={item.agent.username}
+                                      agent={item.agent}
+                                      color={division.color}
+                                      role={item.role}
+                                      bubble={bubbleFor(item.agent, index)}
+                                      spotKey={`${item.agent.username}@${room.id}`}
+                                      tick={bubbleTick}
+                                      routine={routine}
+                                      divisionsCount={agentDivisions(layout, placed, item.agent).length}
+                                      highlighted={highlight === item.agent.username}
+                                      onSelect={() =>
+                                        guardClick(() => {
+                                          setHighlight(item.agent.username);
+                                          setSelection({ kind: "agent", placed: item });
+                                        })
+                                      }
+                                    />
+                                  ))}
+                                  {Array.from({ length: emptyDesks }).map((_, index) => (
+                                    <span key={`desk-${index}`} className="office-empty-desk" aria-hidden="true">
+                                      <Desk empty />
+                                    </span>
+                                  ))}
+                                  {isMeetingRoom && meetingAgents.length === 0 ? (
+                                    <span className="office-empty-desk meeting-hint">
+                                      <small>Meja rapat siap dipakai meeting</small>
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    ))}
+
+                    {lobby.some((agent) => !awayUsernames.has(agent.username) && !(activeMeeting && meetingUsernames.has(agent.username))) ? (
+                      <section className="office-wing office-lobby-wing" aria-label="Lobi">
+                        <div className="office-wing-head">
+                          <strong>🛋️ Lobi</strong>
+                          <small>AI aktif belum ditempatkan admin • petugas customer service</small>
+                        </div>
+                        <div className="office-lobby-agents">
+                          {lobby
+                            .filter((agent) => !awayUsernames.has(agent.username) && !(activeMeeting && meetingUsernames.has(agent.username)))
+                            .map((agent, index) => (
+                              <AgentFigure
+                                key={agent.username}
+                                agent={agent}
+                                color="#64748b"
+                                bubble={bubbleFor(agent, index + 1)}
+                                spotKey={`${agent.username}@lobi`}
+                                tick={bubbleTick}
+                                routine={routine}
+                                highlighted={highlight === agent.username}
+                                onSelect={() => guardClick(() => selectAgent(agent))}
+                              />
+                            ))}
+                        </div>
+                      </section>
+                    ) : null}
+                  </div>
+
+                  <div className="office-zone-row">
+                    {zoneSection("dapur", "Dapur & ruang makan", "meja makan • kopi", (
+                      <>
+                        <span className="office-zone-table" aria-hidden="true"><i /><i /><i /></span>
+                        <span className="office-zone-plant" aria-hidden="true"><i /><i /><i /></span>
+                      </>
+                    ))}
+                    {zoneSection("musholla", "Musholla", "ruang salat", (
+                      <span className="office-zone-prayer" aria-hidden="true"><i /><i /><i /></span>
+                    ))}
+                    {zoneSection("parkir", "Parkir & taman", "pohon • bangku taman", (
+                      <>
+                        <span className="office-zone-tree" aria-hidden="true"><i /><i /><i /></span>
+                        <span className="office-zone-bench" aria-hidden="true" />
+                        <span className="office-zone-tree right" aria-hidden="true"><i /><i /><i /></span>
+                      </>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1186,8 +1544,8 @@ export default function Office3D() {
             </section>
           ) : (
             <p className="office-tip">
-              Klik agent di panel tim atau di lantai kantor untuk menyorot dan melihat tugasnya.
-              Balon chat menunjukkan tugas dan kebutuhan AI, diatur admin.
+              NPC AI bergerak sendiri mengikuti rutinitas di bilah bawah. Balon chat menunjukkan
+              tugas dan kebutuhannya, diatur admin.
               {!fromDatabase && loaded
                 ? " Tata letak bawaan ditampilkan; admin menjalankan SQL kantor terbaru lalu mengatur dari halaman admin."
                 : ""}
@@ -1195,25 +1553,40 @@ export default function Office3D() {
           )}
         </section>
 
-        {/* Kanan: statistik, meeting, diskusi, pelayanan */}
+        {/* Panel kanan: log kantor, meeting, diskusi, pelayanan */}
         <div className="office-side">
-          <section className="office-stats" aria-label="Statistik kantor">
-            <div>
-              <strong>{stats.doneToday}</strong>
-              <small>tugas selesai hari ini</small>
+          <section className="office-card office-log" aria-label="Log kantor">
+            <div className="office-log-head">
+              <h2>Log kantor</h2>
+              <small>Aktivitas terakhir {relativeTime(stats.lastActivity)}</small>
             </div>
-            <div>
-              <strong>{stats.working}</strong>
-              <small>agent bekerja</small>
+            <div className="office-log-stats">
+              <div>
+                <strong>{stats.doneToday}</strong>
+                <small>tugas selesai hari ini</small>
+              </div>
+              <div>
+                <strong>{stats.working}</strong>
+                <small>agent bekerja</small>
+              </div>
+              <div>
+                <strong>{stats.standby + stats.rest}</strong>
+                <small>siaga / rehat</small>
+              </div>
             </div>
-            <div>
-              <strong>{stats.standby + stats.rest}</strong>
-              <small>siaga / rehat</small>
-            </div>
-            <div>
-              <strong>{relativeTime(stats.lastActivity)}</strong>
-              <small>aktivitas terakhir</small>
-            </div>
+            <p className="office-log-caption">Aktivitas kantor</p>
+            <ol className="office-log-list">
+              {logEntries.length === 0 ? (
+                <li><small>Belum ada aktivitas tercatat.</small></li>
+              ) : null}
+              {logEntries.map((entry, index) => (
+                <li key={`${entry.at}-${index}`}>
+                  <span className="office-log-icon" aria-hidden="true">{entry.icon}</span>
+                  <span className="office-log-text">{entry.text}</span>
+                  <time>{clockTime(entry.at)}</time>
+                </li>
+              ))}
+            </ol>
           </section>
 
           <section className="office-panel office-meeting" aria-label="Meeting ruang rapat">
@@ -1399,6 +1772,7 @@ export default function Office3D() {
             <p>
               Tulis permintaanmu: masuk ke <strong>lobi</strong> dulu, diklasifikasi, lalu
               diteruskan ke <strong>divisi terkait</strong> dan ditangani AI agent divisi itu.
+              Di chat room juga ada menu Layanan Pelanggan AI tanpa tag.
             </p>
             <div className="office-service-form">
               <input
@@ -1436,6 +1810,63 @@ export default function Office3D() {
           </details>
         </div>
       </div>
+
+      {/* Bilah bawah rutinitas NPC */}
+      <nav className="office-routine-bar" aria-label="Rutinitas NPC AI">
+        <button
+          type="button"
+          className={paused ? "active" : ""}
+          onClick={() => {
+            setPaused((value) => !value);
+            pushLog(paused ? "▶️" : "⏸️", paused ? "NPC AI dilanjutkan" : "NPC AI dijeda");
+          }}
+        >
+          {paused ? "▶️ Lanjut" : "⏸️ Jeda"}
+        </button>
+        <button
+          type="button"
+          className={autoRoutine ? "active" : ""}
+          aria-pressed={autoRoutine}
+          onClick={() => {
+            setAutoRoutine((value) => !value);
+            pushLog("🔄", autoRoutine ? "Rutinitas otomatis dimatikan" : "Rutinitas otomatis NPC dinyalakan");
+          }}
+        >
+          🔄 Rutinitas
+        </button>
+        <button type="button" className={routine === "makan" ? "active" : ""} onClick={() => applyRoutine("makan")}>
+          🍽️ Makan siang
+        </button>
+        <button type="button" className={routine === "rooftop" ? "active" : ""} onClick={() => applyRoutine("rooftop")}>
+          🌇 Ke rooftop
+        </button>
+        <button type="button" className={routine === "salat" ? "active" : ""} onClick={() => applyRoutine("salat")}>
+          🕌 Waktu salat
+        </button>
+        <button type="button" className={routine === "kerja" ? "active" : ""} onClick={() => applyRoutine("kerja")}>
+          💼 Kembali kerja
+        </button>
+        <span className="office-routine-sep" aria-hidden="true" />
+        <button type="button" onClick={() => setRotateY((v) => (v >= 24 ? -24 : v + 8))}>
+          ⟳ Putar
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRotateY(-6);
+            setTilt(4);
+            setZoom(1);
+            setArea("kerja");
+            setDivisionFocus("");
+            applyRoutine("kerja");
+          }}
+        >
+          ⤾ Atur ulang
+        </button>
+        <button type="button" className={musicOn ? "active" : ""} aria-pressed={musicOn} onClick={toggleMusic}>
+          🎵 Musik {musicOn ? "hidup" : "mati"}
+        </button>
+      </nav>
     </main>
   );
 }

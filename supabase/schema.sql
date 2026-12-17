@@ -1332,7 +1332,8 @@ values ('global', '{
      "keywords": ["desain", "gambar", "poster", "konten", "video", "logo", "edit foto"]},
     {"id": "layanan-direksi", "divisionId": "div-utama", "label": "Kerja sama & bisnis",
      "keywords": ["kerja sama", "kerjasama", "proposal", "bisnis", "investasi", "sponsor"]}
-  ]
+  ],
+  "serviceDesk": {"enabled": true, "lobbyUsername": "", "greeting": "Halo, selamat datang di layanan pelanggan 👋 Saya {nama}, petugas lobi. Silakan ceritakan kebutuhan atau pertanyaanmu, nanti saya teruskan ke divisi yang tepat ({divisi}) dan dijawab langsung oleh AI agent divisi itu. Tidak perlu men-tag siapa pun, tulis saja di sini.", "clarify": "Boleh dijelaskan sedikit lagi kebutuhanmu? Misalnya soal akun/bantuan, error aplikasi, desain/konten, atau kerja sama, supaya saya teruskan ke divisi yang tepat."}
 }'::jsonb)
 on conflict (key) do nothing;
 
@@ -1379,8 +1380,9 @@ $$;
 notify pgrst, 'reload schema';
 
 -- ============================================================
--- Kantor AI 3D dasbor: bawaan meeting, catatan meeting, dan room
--- diskusi kantor KANTOR-AI (lihat update-2026-12-17-kantor-dasbor.sql).
+-- Kantor AI 3D: bawaan meeting, customer service chat room,
+-- catatan meeting, dan room diskusi kantor KANTOR-AI
+-- (lihat update-2026-12-17-kantor-cs.sql).
 -- ============================================================
 update public.cs_office
 set layout = layout || jsonb_build_object(
@@ -1389,6 +1391,16 @@ set layout = layout || jsonb_build_object(
   updated_at = now()
 where key = 'global'
   and layout->'meeting' is null;
+
+-- Customer service chat room tanpa tag (AI lobi + sambutan +
+-- klarifikasi) untuk tata letak lama; pengaturan admin tidak ditimpa.
+update public.cs_office
+set layout = layout || jsonb_build_object(
+      'serviceDesk',
+      coalesce(layout->'serviceDesk', '{"enabled": true, "lobbyUsername": "", "greeting": "Halo, selamat datang di layanan pelanggan 👋 Saya {nama}, petugas lobi. Silakan ceritakan kebutuhan atau pertanyaanmu, nanti saya teruskan ke divisi yang tepat ({divisi}) dan dijawab langsung oleh AI agent divisi itu. Tidak perlu men-tag siapa pun, tulis saja di sini.", "clarify": "Boleh dijelaskan sedikit lagi kebutuhanmu? Misalnya soal akun/bantuan, error aplikasi, desain/konten, atau kerja sama, supaya saya teruskan ke divisi yang tepat."}'::jsonb)),
+  updated_at = now()
+where key = 'global'
+  and layout->'serviceDesk' is null;
 
 create table if not exists public.cs_office_meeting_notes (
   id uuid primary key default gen_random_uuid(),

@@ -308,24 +308,32 @@ membacanya.
 ## Kantor AI 3D (/kantor)
 
 Menu **🏢 Kantor AI 3D** di layar awal membuka halaman `/kantor`
-sebagai dasbor gelap: panel kiri **Tim Agent** berisi AI agent aktif
-dengan peran/jabatan, divisi, dan status Bekerja/Siaga/Rehat (klik
-agent menyorot karakternya di kantor dan membuka info + tugasnya),
-tengah lantai kantor isometrik besar orisinal (CSS ringan, tanpa
+dengan layout terang: panel kiri **potongan gedung** (Rooftop, Ruang
+kerja, Dapur & ruang makan, Musholla, Parkir & taman, mengikuti
+gedung/ruangan yang diatur admin) dengan tombol **Lihat seluruh
+gedung** dan kartu deskripsi "Ruang untuk semua divisi" (klik divisi
+menyorot ruangannya; daftar tim NPC AI ada di kartu ini), tengah
+**denah lantai kantor isometrik terang** orisinal (CSS ringan, tanpa
 Three.js/WebGL agar andal di HP; seret untuk memutar, tombol zoom)
-dengan ruangan-ruangan divisi bersekat dinding rendah, karpet warna
-divisi, meja komputer, ruang rapat ber-meja panjang, rak buku, papan
-tulis, sofa, tanaman, dan sekat kaca. AI agent duduk bekerja dengan
-animasi mengetik; label nama dan balon chat di atas kepalanya
-menunjukkan tugas, status, dan kebutuhannya. Kanan atas statistik
-kantor dari data nyata: tugas selesai hari ini (dari waktu tugas
-ditandai selesai), agent bekerja, agent siaga/rehat, dan aktivitas
-terakhir (pemakaian AI, pesan diskusi, atau tugas selesai). Status
-Bekerja = AI baru menjawab dalam 10 menit terakhir atau punya tugas
-sedang dikerjakan; Siaga = ada tugas antre/menunggu; Rehat =
-selebihnya. Satu AI bisa merangkap 2 divisi/ruangan sekaligus.
-AI aktif yang belum ditempatkan tampil di lobi; AI nonaktif tidak
-tampil.
+dengan ruangan-ruangan divisi bersekat dinding rendah + sekat kaca,
+karpet warna divisi, banyak meja komputer, ruang rapat, rak buku,
+papan tulis, sofa, tanaman, plus zona rooftop, dapur & ruang makan,
+musholla, dan parkir & taman. AI agent tampil sebagai **NPC AI yang
+hidup**: duduk mengetik di meja, berdiri, dan berjalan berpindah
+titik di ruangannya, dengan label nama dan balon chat tugas/status/
+kebutuhan. Panel kanan **Log kantor**: statistik dari data nyata
+(tugas selesai hari ini, agent bekerja, siaga/rehat, aktivitas
+terakhir) dan daftar aktivitas bertimestamp (pesan diskusi, AI
+menjawab, tugas selesai, meeting, permintaan pelayanan, rutinitas).
+Bilah bawah **rutinitas NPC**: jeda/lanjut, rutinitas otomatis,
+makan siang (NPC pindah ke dapur), ke rooftop, waktu salat (NPC ke
+musholla), kembali kerja, putar, atur ulang, dan musik ambient dari
+browser. Status Bekerja = AI baru menjawab dalam 10 menit terakhir
+atau punya tugas sedang dikerjakan; Siaga = ada tugas
+antre/menunggu; Rehat = selebihnya. Satu AI bisa merangkap 2
+divisi/ruangan sekaligus. AI aktif yang belum ditempatkan tampil di
+lobi; AI nonaktif tidak tampil. Gerakan NPC adalah animasi visual di
+browser pengunjung, bukan proses latar di server.
 
 **Diskusi via chat room**: panel Diskusi Kantor AI memakai room chat
 biasa berkode `KANTOR-AI` yang dibuat otomatis. Pesannya sama persis
@@ -346,26 +354,43 @@ diposting ke room diskusi, disimpan ke tabel
 salinan lokal browser, dan bisa diunduh sebagai TXT.
 
 **Kantor pelayanan**: panel 🛎️ Kantor Pelayanan tetap ada; permintaan
-masuk ke lobi dulu (disambut AI utama), diklasifikasi dengan kata
+masuk ke lobi dulu (disambut AI lobi), diklasifikasi dengan kata
 kunci aturan admin, diteruskan ke divisi terkait, lalu ditangani AI
 agent divisi itu (termasuk yang merangkap), dengan balon chat
 menunjukkan tahapnya sampai selesai.
 
+**Customer service chat room tanpa tag**: menu **🛎️ Layanan
+Pelanggan AI** di layar awal chat room langsung menghubungkan
+pelanggan ke AI lobi/AI pertama tanpa men-tag @muse/@ai. AI lobi
+menyambut dan bertanya kebutuhan lebih dulu; jawaban pelanggan
+dikenali divisinya dari aturan pengarahan admin, AI lobi mengumumkan
+penerusannya, lalu AI agent divisi terkait menjawab dengan nama dan
+username-nya sendiri. Pertanyaan yang berubah divisi di tengah
+percakapan diteruskan lagi ke divisi baru; kebutuhan yang belum
+jelas ditanya klarifikasi oleh AI lobi. Tag @muse/@ai/@username
+tetap jalan di room biasa dan di room layanan; chat pribadi tetap
+terenkripsi dan tanpa AI. Tiap browser punya room layanan sendiri
+(`LAYANAN-XXXXXX`) agar percakapan pelanggan tidak tercampur; admin
+bisa melihatnya di Kendali data seperti room lain. Menu ⋮ di room
+layanan punya "Mulai layanan baru" untuk kembali ke lobi.
+
 Admin mengatur semuanya dari `/admin` bagian **Kantor 3D**: judul,
 divisi, gedung, ruangan, penempatan AI (utama + merangkap) dan
-jabatannya, tugas tiap AI, peserta + topik meeting bawaan, dan
-aturan pengarahan pelayanan. Tersimpan sebagai satu dokumen JSON di
+jabatannya, tugas tiap AI, peserta + topik meeting bawaan, aturan
+pengarahan pelayanan, dan customer service chat room (buka/tutup
+layanan, AI lobi/AI pertama, sambutan awal, panduan klarifikasi). Tersimpan sebagai satu dokumen JSON di
 Supabase tabel `cs_office` lewat RPC sesi admin, berubah realtime.
 Publik hanya bisa membaca tata letak; catatan meeting publik bisa
 membaca dan menambah, tidak bisa mengubah/menghapus. Jalankan
-`supabase/update-2026-12-17-kantor-dasbor.sql` sekali di SQL Editor
+`supabase/update-2026-12-17-kantor-cs.sql` sekali di SQL Editor
 (aman diulang, tidak menghapus data, tidak menimpa pengaturan admin;
 isinya kumulatif untuk kantor termasuk tabel catatan meeting dan
 room KANTOR-AI). Tanpa SQL itu kantor tetap tampil dengan tata letak
 bawaan, diskusi tetap jalan (room dibuat aplikasi), dan kesimpulan
 meeting tersimpan di room + browser. Kode kantor dimuat dinamis
-hanya saat `/kantor` dibuka, halaman utama tetap ringan. Di HP panel
-tim menjadi daftar geser horizontal dan panel kanan pindah ke bawah.
+hanya saat `/kantor` dibuka, halaman utama tetap ringan. Di HP
+panel kiri, denah, dan panel kanan bertumpuk ke bawah dan bilah
+rutinitas bisa digeser menyamping.
 
 Batas jujur: ini 3D isometrik gaya rumah boneka yang bisa diputar
 terbatas, bukan dunia 3D bebas; karakter dan perabot figur CSS
@@ -415,12 +440,12 @@ app/
   room/page.tsx          Route lama /room, komponen yang sama
   components/RoomChat.tsx  UI + logika chat room dan pemanggilan AI
   kantor/page.tsx        Route /kantor, memuat kantor 3D secara dinamis
-  components/Office3D.tsx  Dasbor Kantor AI 3D: tim agent, lantai isometrik, statistik, diskusi, meeting
+  components/Office3D.tsx  Kantor AI 3D layout terang: potongan gedung, NPC AI, log kantor, rutinitas, diskusi, meeting
   admin/page.tsx         Halaman admin: aturan, tabel pesan/foto, AI Supabase
   admin/OfficeAdmin.tsx  Editor gedung/divisi/ruangan/penempatan AI
   api/ai/route.ts        Route server AI agent (cadangan env AI_API_KEY)
 lib/
-  office.ts              Tata letak Kantor 3D, divisi, penempatan/merangkap AI, tugas, status, meeting, pengarahan pelayanan
+  office.ts              Tata letak Kantor 3D, divisi, penempatan/merangkap AI, tugas, status, meeting, pengarahan + customer service
   supabase.ts            Klien Supabase opsional + deteksi konfigurasi
   ai-config.ts           Multi akun AI + statistik token localStorage
   profile.ts             Profil username/foto + deteksi negara

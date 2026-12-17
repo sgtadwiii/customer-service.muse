@@ -36,6 +36,17 @@ import {
   type UserProfile,
 } from "@/lib/profile";
 import {
+  fetchOfficeAgents,
+  fetchOfficeLayout,
+  lobbyAgent,
+  placeAgents,
+  routeServiceRequest,
+  serviceGreeting,
+  subscribeOfficeLayout,
+  type OfficeAiAgent,
+  type OfficeLayout,
+} from "@/lib/office";
+import {
   decryptFromPeer,
   encryptForPeer,
   ensureE2EKeyPair,
@@ -79,6 +90,16 @@ const MAX_IMAGE_DATA_LENGTH = 950_000;
 // tahu kode room: langsung diajak diskusi bersama admin.
 export const DEFAULT_ROOM_CODE = "DISKUSI-ADMIN";
 export const DEFAULT_ROOM_TITLE = "Diskusi Bersama Admin";
+// Layanan pelanggan AI (customer service tanpa tag): tiap browser
+// punya room layanan sendiri LAYANAN-XXXXXX agar percakapan pelanggan
+// tidak tercampur; AI lobi menyambut, lalu pertanyaan diteruskan ke
+// AI agent divisi terkait menurut aturan admin di Kantor 3D.
+export const SERVICE_ROOM_PREFIX = "LAYANAN-";
+export const SERVICE_ROOM_TITLE = "Layanan Pelanggan AI";
+type CsDivisionState = {
+  divisionId: string; divisionName: string; divisionIcon: string;
+  agentUsername: string; agentName: string;
+};
 const EMOJIS = ["😀", "😂", "🥰", "😎", "🤔", "👍", "👏", "🙏", "🔥", "❤️", "🎉", "😢", "😮", "👋", "💯", "✨"];
 const REACTION_EMOJIS = ["❤️", "👍", "😂", "😮", "😢", "🔥"];
 
@@ -397,6 +418,14 @@ export default function RoomChat() {
   const [serverAiName, setServerAiName] = useState(DEFAULT_AI_NAME);
   // AI aktif bersamaan dari server: hanya username + nama, tanpa key.
   const [aiAccounts, setAiAccounts] = useState<Array<{ username: string; name: string }>>([]);
+  // Customer service tanpa tag: tata letak kantor (divisi + aturan
+  // pengarahan + AI lobi) dan divisi yang sedang menangani pelanggan.
+  const [officeLayout, setOfficeLayout] = useState<OfficeLayout | null>(null);
+  const [officeAgents, setOfficeAgents] = useState<OfficeAiAgent[]>([]);
+  const [csDivision, setCsDivision] = useState<CsDivisionState | null>(null);
+  const csDivisionRef = useRef<CsDivisionState | null>(null);
+  csDivisionRef.current = csDivision;
+  const csGreetingRef = useRef("");
   const [aiTypingName, setAiTypingName] = useState("");
   const [profileNewPassword, setProfileNewPassword] = useState("");
   const [profileCurrentPassword, setProfileCurrentPassword] = useState("");
@@ -620,6 +649,23 @@ export default function RoomChat() {
     };
   }, []);
 
+
+  // Divisi, aturan pengarahan, dan AI lobi customer service berasal
+  // dari pengaturan Kantor 3D admin; berubah realtime.
+  useEffect(() => {
+    let cancelled = false;
+    void fetchOfficeLayout().then((result) => {
+      if (!cancelled) setOfficeLayout(result.layout);
+    });
+    void fetchOfficeAgents().then((list) => {
+      if (!cancelled) setOfficeAgents(list);
+    });
+    const unsubscribe = subscribeOfficeLayout((next) => setOfficeLayout(next));
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const prevJoinedRef = useRef("");
   useEffect(() => {
@@ -1154,7 +1200,8 @@ export default function RoomChat() {
       await joinSpecificRoom(
         code,
         "room",
-        code === DEFAULT_ROOM_CODE ? DEFAULT_ROOM_TITLE : `Room ${code}`,
+        code === DEFAULT_ROOM_CODE ? DEFAULT_ROOM_TITLE
+          : code.startsWith(SERVICE_ROOM_PREFIX) ? SERVICE_ROOM_TITLE : `Room ${code}`,
         name,
         roomPassword,
       );
@@ -2059,7 +2106,7 @@ export default function RoomChat() {
   );
 
   const askAi = useCallback(
-    async (question: string, tag = "muse") => {
+    async (question: string, tag = "muse", context?: string) => {
       if (aiTyping) return;
       const history = messagesRef.current.slice(-12).map((message) => ({
         role:
@@ -2080,7 +2127,7 @@ export default function RoomChat() {
         const response = await fetch(`${BASE_PATH}/api/ai`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question, history, tag }),
+          body: JSON.stringify({ question, history, tag, context }),
         });
         const data = (await response.json().catch(() => null)) as {
           configured?: boolean; reply?: string; error?: string;
@@ -2108,6 +2155,150 @@ export default function RoomChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [aiTyping, postMessage, aiName, aiAccounts],
   );
+
+  const isServiceRoom = joinedRoom.startsWith(SERVICE_ROOM_PREFIX);
+
+  // Sambutan AI lobi saat pertama masuk layanan + pulihkan divisi
+  // yang sedang menangani dari kunjungan sebelumnya.
+  useEffect(() => {
+    if (!isServiceRoom || !officeLayout) return;
+    try {
+      const saved = localStorage.getItem(`muse-cs-division-${joinedRoom}`);
+      if (saved && !csDivisionRef.current) {
+        const parsed = JSON.parse(saved) as CsDivisionState;
+        if (parsed?.divisionId) setCsDivision(parsed);
+      }
+    } catch { /* abaikan */ }
+    if (officeAgents.length === 0) return;
+    let greeted = false;
+    try { greeted = localStorage.getItem(`muse-cs-greeted-${joinedRoom}`) === "1"; } catch { /* abaikan */ }
+    if (greeted || csGreetingRef.current === joinedRoom) return;
+    csGreetingRef.current = joinedRoom;
+    const lobby = lobbyAgent(officeLayout, officeAgents);
+    if (!lobby) return;
+    try { localStorage.setItem(`muse-cs-greeted-${joinedRoom}`, "1"); } catch { /* abaikan */ }
+    void postMessage(lobby.name, serviceGreeting(officeLayout, lobby), {
+      sender_session: `ai:${lobby.username}`,
+      sender_username: lobby.username,
+    });
+    // postMessage berubah tiap render; sambutan dijaga ref + localStorage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isServiceRoom, joinedRoom, officeLayout, officeAgents]);
+
+  function saveCsDivision(next: CsDivisionState | null) {
+    setCsDivision(next);
+    csDivisionRef.current = next;
+    try {
+      if (next) localStorage.setItem(`muse-cs-division-${joinedRoom}`, JSON.stringify(next));
+      else localStorage.removeItem(`muse-cs-division-${joinedRoom}`);
+    } catch { /* abaikan */ }
+  }
+
+  // Alur customer service tanpa tag: pesan pelanggan dikenali
+  // divisinya dari aturan kata kunci admin. Divisi baru = AI lobi
+  // mengumumkan penerusan, lalu AI agent divisi itu menjawab. Belum
+  // jelas = AI lobi bertanya klarifikasi. Sudah ditangani divisi dan
+  // tidak ada kata kunci divisi lain = divisi yang sama melanjutkan.
+  async function handleServiceMessage(body: string) {
+    if (!officeLayout || officeAgents.length === 0) {
+      void askAi(body);
+      return;
+    }
+    const lobby = lobbyAgent(officeLayout, officeAgents);
+    const { placed } = placeAgents(officeLayout, officeAgents);
+    const route = routeServiceRequest(officeLayout, placed, body);
+    const current = csDivisionRef.current;
+    const greetingOnly =
+      /^(halo+|hai+|hello|hei|permisi|assalamualaikum|selamat (pagi|siang|sore|malam))[\s!.]*$/i
+        .test(body.trim());
+    if (!greetingOnly && route.matched && route.division.id !== current?.divisionId) {
+      const handler = route.agent || lobby;
+      if (!handler || !lobby) { void askAi(body); return; }
+      saveCsDivision({
+        divisionId: route.division.id,
+        divisionName: route.division.name,
+        divisionIcon: route.division.icon,
+        agentUsername: handler.username,
+        agentName: handler.name,
+      });
+      await postMessage(
+        lobby.name,
+        `➡️ Baik, kebutuhanmu saya teruskan ke divisi ${route.division.icon} ${route.division.name}. ` +
+          `Ditangani ${handler.name} @${handler.username}` +
+          (route.agent ? "." : " (divisi ini belum punya AI bertugas, jadi saya bantu langsung)."),
+        { sender_session: `ai:${lobby.username}`, sender_username: lobby.username },
+      );
+      void askAi(
+        body,
+        handler.username,
+        `kamu petugas customer service divisi ${route.division.name} (${route.ruleLabel}). ` +
+          "Pelanggan baru diteruskan dari lobi; sambut singkat sebagai petugas divisi ini " +
+          "lalu jawab atau bantu kebutuhannya. Bila butuh info tambahan, tanyakan dengan jelas.",
+      );
+      return;
+    }
+    if (current && officeAgents.some((agent) => agent.username === current.agentUsername)) {
+      void askAi(
+        body,
+        current.agentUsername,
+        `kamu petugas customer service divisi ${current.divisionName} yang sedang menangani ` +
+          "pelanggan ini. Lanjutkan percakapan dan bantu sampai kebutuhannya jelas atau selesai.",
+      );
+      return;
+    }
+    if (!lobby) { void askAi(body); return; }
+    // Belum jelas divisinya: AI lobi bertanya klarifikasi.
+    void askAi(
+      body,
+      lobby.username,
+      "kamu petugas lobi customer service. Kebutuhan pelanggan belum jelas divisinya. " +
+        `Balas ramah, lalu tanyakan klarifikasi singkat. Panduan pertanyaan: "${officeLayout.serviceDesk.clarify}" ` +
+        `Divisi yang tersedia: ${officeLayout.divisions.map((d) => d.name).join(", ")}.`,
+    );
+  }
+
+  // Masuk layanan pelanggan: room khusus browser ini, AI lobi
+  // menyambut dan bertanya kebutuhan lebih dulu.
+  async function joinServiceDesk() {
+    if (officeLayout && !officeLayout.serviceDesk.enabled) {
+      setStatus("Layanan pelanggan AI sedang ditutup admin.");
+      return;
+    }
+    const name = (profile.displayName || accountName).trim() || "Akun 1";
+    let code = "";
+    try { code = localStorage.getItem("muse-cs-room") || ""; } catch { /* abaikan */ }
+    if (!code.startsWith(SERVICE_ROOM_PREFIX)) {
+      code = `${SERVICE_ROOM_PREFIX}${makeRoomCode()}`;
+      try { localStorage.setItem("muse-cs-room", code); } catch { /* abaikan */ }
+    }
+    setBusy(true);
+    setStatus("");
+    try {
+      await joinSpecificRoom(code, "room", SERVICE_ROOM_TITLE, name, "");
+      localStorage.setItem("cs-muse-room-name", name);
+      setAccountName(name);
+      window.history.replaceState(null, "", `?room=${encodeURIComponent(code)}`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal masuk layanan pelanggan.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restartServiceDesk() {
+    if (!isServiceRoom || !officeLayout) return;
+    saveCsDivision(null);
+    const lobby = lobbyAgent(officeLayout, officeAgents);
+    if (!lobby) {
+      setStatus("Belum ada AI agent aktif. Admin mengaktifkan AI di halaman admin.");
+      return;
+    }
+    try { localStorage.setItem(`muse-cs-greeted-${joinedRoom}`, "1"); } catch { /* abaikan */ }
+    await postMessage(lobby.name, serviceGreeting(officeLayout, lobby), {
+      sender_session: `ai:${lobby.username}`,
+      sender_username: lobby.username,
+    });
+  }
 
   // Fondasi bot musik: catat antrean + balas status, belum memutar audio.
   async function handlePlayCommand(query: string) {
@@ -2151,9 +2342,16 @@ export default function RoomChat() {
       setDraft(body);
       return;
     }
+    const aiCall = aiQuestionFrom(body, aiUsernames);
+    if (isServiceRoom) {
+      // Customer service: tanpa tag langsung ditangani alur lobi ->
+      // divisi; tag tetap bisa memanggil AI tertentu.
+      if (aiCall) void askAi(aiCall.question, aiCall.tag);
+      else void handleServiceMessage(body);
+      return;
+    }
     const play = playCommandFrom(body);
     if (play !== null && roomKind !== "dm") { void handlePlayCommand(play); return; }
-    const aiCall = aiQuestionFrom(body, aiUsernames);
     if (aiCall && roomKind === "dm") {
       setStatus("AI tidak dipakai di chat pribadi terenkripsi, agar isi chat tidak keluar ke penyedia AI.");
     } else if (aiCall) void askAi(aiCall.question, aiCall.tag);
@@ -2178,7 +2376,8 @@ export default function RoomChat() {
     const play = playCommandFrom(body);
     if (play !== null && roomKind !== "dm") { void handlePlayCommand(play); return; }
     const aiCall = aiQuestionFrom(body, aiUsernames);
-    if (aiCall) void askAi(aiCall.question, aiCall.tag);
+    if (isServiceRoom && !aiCall) void handleServiceMessage(body);
+    else if (aiCall) void askAi(aiCall.question, aiCall.tag);
     else if (forceAi) void askAi(body);
   }
 
@@ -3178,6 +3377,11 @@ export default function RoomChat() {
           ⏭️ Cari pasangan lain
         </button>
       ) : null}
+      {isServiceRoom ? (
+        <button type="button" onClick={() => { setMenuOpen(false); void restartServiceDesk(); }}>
+          🔄 Mulai layanan baru (kembali ke lobi)
+        </button>
+      ) : null}
       <button type="button" onClick={() => { setMenuOpen(false); backupChat(); }}>
         ⬇ Backup chat (JSON)
       </button>
@@ -3359,8 +3563,16 @@ export default function RoomChat() {
                 "Baru di sini? Ngobrol bareng admin, tanpa kode",
                 () => void joinDefaultRoom(),
               )}
+              {homeRow(
+                "🛎️",
+                SERVICE_ROOM_TITLE,
+                officeLayout && !officeLayout.serviceDesk.enabled
+                  ? "Sedang ditutup admin"
+                  : "Chat langsung dengan AI tanpa tag, diteruskan ke divisi terkait",
+                () => void joinServiceDesk(),
+              )}
               {recentRooms
-                .filter((room) => room.code !== DEFAULT_ROOM_CODE)
+                .filter((room) => room.code !== DEFAULT_ROOM_CODE && !room.code.startsWith(SERVICE_ROOM_PREFIX))
                 .map((room) => (
                 <div key={room.code}>
                   {homeRow(
@@ -3556,6 +3768,12 @@ export default function RoomChat() {
                 ? "🔐 Chat pribadi terenkripsi end-to-end. Hanya kamu dan lawanmu yang bisa membaca; admin tidak bisa."
                 : "⚠️ Lawan belum punya kunci enkripsi. Minta dia membuka aplikasi dan menyimpan profil dulu. Pesan belum bisa dikirim."}
             </div>
+          ) : isServiceRoom ? (
+            <div className="encryption-banner muted" role="status">
+              {csDivision
+                ? `🛎️ Ditangani divisi ${csDivision.divisionIcon} ${csDivision.divisionName} • ${csDivision.agentName} @${csDivision.agentUsername}. Tulis saja tanpa tag; pertanyaan divisi lain akan diteruskan otomatis.`
+                : "🛎️ Terhubung ke AI lobi. Ceritakan kebutuhanmu tanpa tag, nanti diteruskan ke divisi terkait."}
+            </div>
           ) : roomKind === "room" ? (
             <div className="encryption-banner muted" role="status">
               Room grup tidak terenkripsi end-to-end, admin bisa melihat untuk moderasi.
@@ -3572,7 +3790,7 @@ export default function RoomChat() {
             sendMessage,
             joinedName,
             canSend
-              ? "Ketik pesan"
+              ? isServiceRoom ? "Tulis kebutuhanmu, tanpa tag…" : "Ketik pesan"
               : roomKind === "dm" && !dmPeerPublicKey
                 ? "Menunggu kunci enkripsi lawan"
                 : anonymous

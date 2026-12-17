@@ -86,6 +86,34 @@ export type OfficeServiceRule = {
   keywords: string[];
 };
 
+/**
+ * Customer service chat room tanpa tag: AI pertama (lobi) menyambut
+ * dan bertanya kebutuhan pelanggan, lalu pertanyaan diteruskan ke AI
+ * agent divisi terkait menurut aturan pengarahan (serviceRules).
+ * Diatur admin di /admin bagian Kantor 3D.
+ */
+export type OfficeServiceDesk = {
+  enabled: boolean;
+  /** Username AI lobi/AI pertama; kosong = AI utama. */
+  lobbyUsername: string;
+  /** Sambutan awal AI lobi. {nama} dan {divisi} diganti otomatis. */
+  greeting: string;
+  /** Pertanyaan klarifikasi bila kebutuhan pelanggan belum jelas. */
+  clarify: string;
+};
+
+export const DEFAULT_SERVICE_DESK: OfficeServiceDesk = {
+  enabled: true,
+  lobbyUsername: "",
+  greeting:
+    "Halo, selamat datang di layanan pelanggan 👋 Saya {nama}, petugas lobi. " +
+    "Silakan ceritakan kebutuhan atau pertanyaanmu, nanti saya teruskan ke divisi yang tepat ({divisi}) " +
+    "dan dijawab langsung oleh AI agent divisi itu. Tidak perlu men-tag siapa pun, tulis saja di sini.",
+  clarify:
+    "Boleh dijelaskan sedikit lagi kebutuhanmu? Misalnya soal akun/bantuan, error aplikasi, " +
+    "desain/konten, atau kerja sama, supaya saya teruskan ke divisi yang tepat.",
+};
+
 /** Pengaturan meeting bawaan dari admin (peserta + topik awal). */
 export type OfficeMeetingDefaults = {
   topic: string;
@@ -101,6 +129,7 @@ export type OfficeLayout = {
   tasks: OfficeTask[];
   serviceRules: OfficeServiceRule[];
   meeting: OfficeMeetingDefaults;
+  serviceDesk: OfficeServiceDesk;
 };
 
 /** Kode room chat diskusi kantor (room biasa, dibuat otomatis). */
@@ -156,6 +185,7 @@ export const DEFAULT_OFFICE_LAYOUT: OfficeLayout = {
   placements: [],
   tasks: [],
   meeting: { topic: "", participantUsernames: [] },
+  serviceDesk: { ...DEFAULT_SERVICE_DESK },
   serviceRules: [
     { id: "layanan-umum", divisionId: "div-layanan", label: "Bantuan & akun pengguna",
       keywords: ["halo", "bantuan", "akun", "login", "password", "daftar", "username"] },
@@ -337,6 +367,17 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
     )).slice(0, 24),
   };
 
+  const deskRaw = (value.serviceDesk && typeof value.serviceDesk === "object"
+    ? value.serviceDesk
+    : {}) as Partial<OfficeServiceDesk>;
+  const serviceDesk: OfficeServiceDesk = {
+    enabled: deskRaw.enabled !== false,
+    lobbyUsername: String(deskRaw.lobbyUsername ?? "")
+      .toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24),
+    greeting: cleanText(deskRaw.greeting, DEFAULT_SERVICE_DESK.greeting, 600),
+    clarify: cleanText(deskRaw.clarify, DEFAULT_SERVICE_DESK.clarify, 400),
+  };
+
   return {
     title: cleanText(value.title, DEFAULT_OFFICE_LAYOUT.title),
     buildings,
@@ -351,6 +392,7 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
           .filter((rule) => divisionIds.has(rule.divisionId))
           .map((rule) => ({ ...rule, keywords: [...rule.keywords] })),
     meeting,
+    serviceDesk,
   };
 }
 
@@ -509,6 +551,8 @@ export type ServiceRoute = {
   agent: OfficeAiAgent | null;
   ruleLabel: string;
   matchedKeyword: string | null;
+  /** true bila ada kata kunci aturan admin yang cocok. */
+  matched: boolean;
 };
 
 /**
@@ -552,7 +596,29 @@ export function routeServiceRequest(
     candidates.find((item) => item.agent.isPrimary)?.agent ||
     candidates[0]?.agent ||
     null;
-  return { division, agent, ruleLabel, matchedKeyword };
+  return { division, agent, ruleLabel, matchedKeyword, matched: matchedKeyword !== null };
+}
+
+/** AI lobi/AI pertama customer service: pilihan admin, cadangan AI utama. */
+export function lobbyAgent(
+  layout: OfficeLayout,
+  agents: OfficeAiAgent[],
+): OfficeAiAgent | null {
+  const chosen = layout.serviceDesk.lobbyUsername;
+  return (
+    agents.find((agent) => chosen && agent.username === chosen) ||
+    agents.find((agent) => agent.isPrimary) ||
+    agents[0] ||
+    null
+  );
+}
+
+/** Sambutan AI lobi dengan {nama} dan {divisi} terisi. */
+export function serviceGreeting(layout: OfficeLayout, agent: OfficeAiAgent | null): string {
+  const divisions = layout.divisions.map((d) => `${d.icon} ${d.name}`).join(", ");
+  return layout.serviceDesk.greeting
+    .replaceAll("{nama}", agent ? `${agent.name} @${agent.username}` : "petugas lobi")
+    .replaceAll("{divisi}", divisions);
 }
 
 /** Semua tugas milik satu AI agent, urut: dikerjakan, menunggu, antre, selesai. */

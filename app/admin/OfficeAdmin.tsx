@@ -62,7 +62,7 @@ export default function OfficeAdmin({
       onStatus(
         error instanceof Error
           ? error.message
-          : "Gagal menyimpan kantor 3D. Jalankan supabase/update-2026-12-17-kantor-dasbor.sql di SQL Editor lalu coba lagi.",
+          : "Gagal menyimpan kantor 3D. Jalankan supabase/update-2026-12-17-kantor-cs.sql di SQL Editor lalu coba lagi.",
       );
     } finally {
       setBusy(false);
@@ -87,11 +87,12 @@ export default function OfficeAdmin({
         <a href="/kantor" target="_blank" rel="noreferrer">halaman kantor 3D</a> untuk semua
         pengguna. AI yang nonaktif tidak tampil di kantor; AI aktif yang belum ditempatkan
         tampil di lobi. Satu AI bisa merangkap 2 divisi/ruangan sekaligus. Tugas AI dan
-        aturan pengarahan kantor pelayanan, serta peserta dan topik meeting bawaan juga
+        aturan pengarahan kantor pelayanan, customer service chat room tanpa tag
+        (AI lobi, sambutan, klarifikasi), serta peserta dan topik meeting bawaan juga
         diatur di sini; balon chat di atas kepala AI menunjukkan status dan kebutuhannya.
         Diskusi kantor memakai room chat KANTOR-AI yang dibuat otomatis.
         {!fromDatabase
-          ? " Tata letak bawaan sedang ditampilkan: jalankan supabase/update-2026-12-17-kantor-dasbor.sql di SQL Editor agar pengaturan bisa disimpan."
+          ? " Tata letak bawaan sedang ditampilkan: jalankan supabase/update-2026-12-17-kantor-cs.sql di SQL Editor agar pengaturan bisa disimpan."
           : ""}
       </p>
 
@@ -704,6 +705,80 @@ export default function OfficeAdmin({
           </p>
         </div>
       )}
+
+
+      <h3>Customer service chat room (tanpa tag)</h3>
+      <p className="hint">
+        Menu "Layanan Pelanggan AI" di chat room langsung terhubung ke AI lobi/AI pertama:
+        AI lobi menyambut dan bertanya kebutuhan pelanggan, lalu pertanyaan diteruskan ke
+        AI agent divisi terkait menurut aturan pengarahan di bawah. Pelanggan tidak perlu
+        men-tag @muse/@ai. Pertanyaan yang berubah divisi di tengah percakapan diteruskan
+        lagi; yang belum jelas ditanya klarifikasi oleh AI lobi.
+      </p>
+      <label className="office-admin-row">
+        <input
+          type="checkbox"
+          checked={layout.serviceDesk.enabled}
+          onChange={(event) =>
+            edit({
+              ...layout,
+              serviceDesk: { ...layout.serviceDesk, enabled: event.target.checked },
+            })
+          }
+        />
+        <span className="office-admin-agent">
+          <strong>Layanan pelanggan AI dibuka</strong>
+          <small>Matikan untuk menutup menu layanan di chat room.</small>
+        </span>
+      </label>
+      <label className="office-admin-title">
+        AI lobi / AI pertama
+        <select
+          value={layout.serviceDesk.lobbyUsername}
+          onChange={(event) =>
+            edit({
+              ...layout,
+              serviceDesk: { ...layout.serviceDesk, lobbyUsername: event.target.value },
+            })
+          }
+        >
+          <option value="">AI utama (bawaan)</option>
+          {accounts.map((account) => (
+            <option key={account.id} value={account.username}>
+              {account.name} @{account.username}{account.isActive ? "" : " (nonaktif)"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="office-admin-title">
+        Sambutan awal AI lobi
+        <textarea
+          value={layout.serviceDesk.greeting}
+          maxLength={600}
+          rows={3}
+          onChange={(event) =>
+            edit({
+              ...layout,
+              serviceDesk: { ...layout.serviceDesk, greeting: event.target.value },
+            })
+          }
+        />
+        <span className="hint">{"{nama}"} diganti nama AI lobi, {"{divisi}"} diganti daftar divisi.</span>
+      </label>
+      <label className="office-admin-title">
+        Panduan pertanyaan klarifikasi
+        <textarea
+          value={layout.serviceDesk.clarify}
+          maxLength={400}
+          rows={2}
+          onChange={(event) =>
+            edit({
+              ...layout,
+              serviceDesk: { ...layout.serviceDesk, clarify: event.target.value },
+            })
+          }
+        />
+      </label>
 
       <h3>Aturan pengarahan kantor pelayanan</h3>
       <p className="hint">
