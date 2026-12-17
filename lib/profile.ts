@@ -1,12 +1,19 @@
+import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { hashPassword, makeSalt } from "@/lib/admin-auth";
+
 // Profil pengguna sederhana: username unik + nama tampilan + foto profil.
 // Disimpan di localStorage browser ini dan, bila Supabase aktif, di-upsert
 // ke tabel cs_profiles agar pengguna lain bisa melihat foto/username dan
 // memulai chat pribadi lewat @username.
 //
-// Catatan jujur: ini bukan sistem akun aman seperti Supabase Auth. Tidak
-// ada kata sandi; username diklaim dari browser ini dan browser lain yang
-// memakai username sama tidak bisa dibedakan secara kriptografis. Cocok
-// untuk demo/komunitas kecil. Untuk produksi gunakan Supabase Auth.
+// Kata sandi akun (opsional): hash SHA-256(salt + kata sandi) di
+// cs_profiles lewat RPC, hash tidak bisa dibaca pengguna biasa.
+// Kata sandi melindungi klaim username di browser lain dan ganti
+// kata sandi. BATAS JUJUR: ini bukan Supabase Auth; belum ada sesi
+// login server, verifikasi email, atau batas percobaan, dan akun
+// yang belum punya kata sandi bisa dipasangi kata sandi pertama
+// oleh orang yang tahu usernamenya (admin bisa reset di /admin).
+// Untuk produksi gunakan Supabase Auth.
 //
 // Negara: hanya kode negara (mis. ID, MY, CN), bukan lokasi presisi.
 // Deteksi awal dari zona waktu + bahasa browser, bisa diganti manual.
@@ -183,4 +190,63 @@ export async function resizeAvatarFile(file: File): Promise<string> {
     throw new Error("Foto profil hasil kecilkan masih terlalu besar, coba foto lain.");
   }
   return dataUrl;
+}
+
+// --- Kata sandi akun username (hash di database lewat RPC) ---
+
+/** Salt kata sandi akun; null = belum punya kata sandi / SQL lama. */
+export async function profilePasswordSalt(username: string): Promise<string | null> {
+  if (!isSupabaseConfigured()) return null;
+  const supabase = getSupabase();
+  if (!supabase) return null;
+  const { data, error } = await supabase.rpc("cs_profile_salt", {
+    p_username: cleanUsername(username),
+  });
+  if (error || !data) return null;
+  return String(data);
+}
+
+export async function verifyProfilePassword(
+  username: string, password: string,
+): Promise<boolean> {
+  const salt = await profilePasswordSalt(username);
+  if (!salt || !password) return false;
+  const supabase = getSupabase();
+  if (!supabase) return false;
+  const { data, error } = await supabase.rpc("cs_profile_verify_password", {
+    p_username: cleanUsername(username),
+    p_hash: await hashPassword(salt, password),
+  });
+  return !error && Boolean(data);
+}
+
+/** Pasang/ganti kata sandi sendiri; ganti wajib kata sandi lama. */
+export async function setProfilePassword(
+  username: string, newPassword: string, currentPassword = "",
+): Promise<void> {
+  if (newPassword.length < 6) throw new Error("Kata sandi akun minimal 6 karakter.");
+  if (!isSupabaseConfigured()) {
+    throw new Error("Kata sandi akun hanya bisa diatur saat database online aktif.");
+  }
+  const supabase = getSupabase();
+  if (!supabase) throw new Error("Chat belum tersedia saat ini.");
+  const salt = await profilePasswordSalt(username);
+  let currentHash = "";
+  if (salt) {
+    if (!currentPassword) throw new Error("Isi kata sandi saat ini untuk mengganti kata sandi.");
+    currentHash = await hashPassword(salt, currentPassword);
+  }
+  const newSalt = makeSalt();
+  const { data, error } = await supabase.rpc("cs_profile_set_password", {
+    p_username: cleanUsername(username),
+    p_hash: await hashPassword(newSalt, newPassword),
+    p_salt: newSalt,
+    p_current_hash: currentHash,
+  });
+  if (error) {
+    throw new Error(
+      "Gagal mengatur kata sandi. Jalankan supabase/update-2026-12-17.sql di SQL Editor, lalu coba lagi.",
+    );
+  }
+  if (!data) throw new Error("Kata sandi saat ini salah, atau akun tidak ditemukan.");
 }

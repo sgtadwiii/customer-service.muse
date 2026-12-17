@@ -21,7 +21,16 @@ export type AiAccount = AiConfig & {
   id: string;
   /** Label akun untuk admin, mis. "Groq utama" / "Gemini cadangan". */
   label: string;
+  /** Username tag AI di room, mis. "muse" dipanggil @muse. */
+  username: string;
+  /** Aktif bersamaan dengan AI lain; nonaktif tidak menjawab tag. */
+  isActive: boolean;
 };
+
+export function cleanAiUsername(value: unknown): string {
+  return String(value ?? "").toLowerCase().replace(/^@+/, "")
+    .replace(/[^a-z0-9_]/g, "").slice(0, 24);
+}
 
 export type AiUsageStats = {
   calls: number;
@@ -36,6 +45,7 @@ export type AiUsageStats = {
 
 export type AiAccountsState = {
   accounts: AiAccount[];
+  /** Id AI utama: menjawab @muse dan @ai. AI lain menjawab @username-nya. */
   activeId: string;
   usage: Record<string, AiUsageStats>;
 };
@@ -137,6 +147,8 @@ export function makeAiAccount(partial?: Partial<AiAccount> | null): AiAccount {
       typeof raw.label === "string" && raw.label.trim()
         ? raw.label.trim().slice(0, 60)
         : "Akun AI",
+    username: cleanAiUsername((raw as Partial<AiAccount>).username),
+    isActive: (raw as Partial<AiAccount>).isActive === true,
     ...cleanConfig(raw),
   };
 }
@@ -155,11 +167,32 @@ function cleanUsage(raw: Partial<AiUsageStats> | null | undefined): AiUsageStats
   };
 }
 
+// Akun lama belum punya username/isActive: AI utama jadi @muse dan
+// aktif, akun lain dapat username dari namanya dan ikut aktif bila
+// API key-nya terisi, username dibuat unik.
+export function assignAiUsernames(accounts: AiAccount[], primaryId: string) {
+  const seen = new Set<string>();
+  accounts.forEach((account, index) => {
+    if (!account.username || account.username.length < 3) {
+      account.username = account.id === primaryId
+        ? "muse"
+        : cleanAiUsername(account.name) || `ai${index + 1}`;
+      if (account.username.length < 3) account.username = `ai${index + 1}`;
+    }
+    while (seen.has(account.username)) {
+      account.username = `${account.username.slice(0, 22)}${index + 1}`;
+    }
+    seen.add(account.username);
+    if (!account.isActive && account.id === primaryId) account.isActive = true;
+  });
+  return accounts;
+}
+
 // Muat semua akun AI admin. Bila format lama (satu konfigurasi) ditemukan,
 // migrasikan menjadi akun pertama agar API key lama tidak hilang.
 export function loadAiAccounts(): AiAccountsState {
   if (typeof window === "undefined") {
-    const account = makeAiAccount({ label: "Akun AI 1" });
+    const account = makeAiAccount({ label: "Akun AI 1", username: "muse", isActive: true });
     return { accounts: [account], activeId: account.id, usage: {} };
   }
   try {
@@ -173,6 +206,7 @@ export function loadAiAccounts(): AiAccountsState {
         const activeId = accounts.some((item) => item.id === parsed.activeId)
           ? (parsed.activeId as string)
           : accounts[0].id;
+        assignAiUsernames(accounts, activeId);
         const usage: Record<string, AiUsageStats> = {};
         if (parsed.usage && typeof parsed.usage === "object") {
           for (const [id, stats] of Object.entries(parsed.usage)) {
@@ -186,7 +220,7 @@ export function loadAiAccounts(): AiAccountsState {
     // jatuh ke migrasi format lama di bawah
   }
   const legacy = loadLegacyAiConfig();
-  const account = makeAiAccount({ label: "Akun AI 1", ...legacy });
+  const account = makeAiAccount({ label: "Akun AI 1", username: "muse", isActive: true, ...legacy });
   return { accounts: [account], activeId: account.id, usage: {} };
 }
 

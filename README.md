@@ -35,9 +35,12 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
 - **Mode demo lokal** (env Supabase kosong): dua panel Akun 1 dan Akun 2
   berdampingan di browser yang sama, pesan tersimpan di `localStorage`
   dan sinkron antar-tab.
-- **AI diam-diam**: tidak ditampilkan di UI publik, tapi tetap bisa
-  dipanggil dengan men-tag `@muse ...` atau `@ai ...` di pesan bila
-  sudah diatur admin. API key tersimpan di Supabase, dipanggil server.
+- **AI diam-diam, bisa banyak aktif bersamaan**: tidak ditampilkan di
+  UI publik, tapi bisa dipanggil dengan men-tag di pesan bila sudah
+  diatur admin. Setiap akun AI punya **username sendiri** (diatur di
+  `/admin`, mis. `@groq`, `@gemini`) dan menjawab tag-nya masing-masing;
+  **AI utama** menjawab `@muse` dan `@ai`. API key tersimpan di
+  Supabase, dipanggil server, tidak pernah sampai ke browser pengguna.
 - **Reply chat**: tahan lama bubble, pilih **Balas pesan**, kutipan
   pesan asal tampil di bubble balasan dan bisa diketuk untuk melompat
   ke pesan asal.
@@ -69,9 +72,20 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   bubble: tahan lama bubble-nya (HP) atau klik kanan (laptop) untuk
   membuka menu reaksi emoji, info terkirim/dibaca, serta tarik/hapus
   pesan bila diizinkan.
-- **Profil akun sederhana**: username unik (@username), nama tampilan,
-  dan foto profil (dikecilkan otomatis) tampil di room biasa dan chat
-  pribadi. Ini klaim username tanpa kata sandi, bukan login aman.
+- **Profil akun + kata sandi opsional**: username unik (@username),
+  nama tampilan, dan foto profil (dikecilkan otomatis) tampil di room
+  biasa dan chat pribadi. Pengguna bisa **mengatur kata sandi akun**
+  di panel Profil; yang disimpan hanya hash SHA-256 + salt di database
+  lewat fungsi server, hash tidak bisa dibaca pengguna biasa. Dengan
+  kata sandi, @username bisa dipakai lagi di browser/HP lain dan tidak
+  bisa diklaim orang lain; admin bisa mereset kata sandi user dari
+  `/admin`. **Batas jujur**: ini bukan Supabase Auth — belum ada sesi
+  login server, verifikasi email, atau batas percobaan kata sandi, dan
+  akun yang belum punya kata sandi bisa dipasangi kata sandi pertama
+  oleh orang yang tahu usernamenya. Untuk produksi gunakan Supabase
+  Auth. Bubble pesan hanya menampilkan nama + lencana; **@username
+  tidak tampil di bubble** — tahan lama/klik kanan pesan (atau klik
+  nama/foto pengirim) untuk info pengguna dan tombol chat pribadi.
 - **Bubble kanan-kiri**: pesan kita di kanan, pesan lawan di kiri, di
   room, anonymous, dan chat pribadi. Penentunya identitas sesi
   pengirim (`sender_session`), bukan nama, karena di anonymous kedua
@@ -131,16 +145,23 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
 - **Diskusi Bersama Admin**: room bawaan di halaman awal, ketuk langsung
   masuk tanpa kode (kode internal `DISKUSI-ADMIN`). Untuk pengguna yang
   baru pertama kali datang dan belum tahu kode room.
-- **Centang biru admin**: di `/admin` bagian Aturan web, isi
-  "Username admin terverifikasi" (pisahkan koma). Username itu tampil
-  dengan centang biru di chat dan daftar online. Username profilnya
-  harus sama persis.
+- **Lencana kustom pengguna**: di `/admin` bagian Aturan web (tampil
+  grid 2 kolom agar ringkas), pilih username dari **daftar pengguna
+  terdaftar** lalu tetapkan logonya: centang biru terverifikasi, AI,
+  Admin, Moderator, Developer, Bintang/VIP, atau Bot. Lencana tampil
+  di chat, daftar online, profil, dan tabel admin, berlaku realtime.
+  AI yang aktif otomatis berlencana AI.
 - **Hapus/tarik pesan di room grup**: tahan lama bubble sendiri, sama
   seperti anonymous. Admin bisa mematikan lewat aturan web.
-- **Kendali data admin**: di `/admin` ada tabel pengguna aktif dan list
-  username, daftar room, antrean anonymous, dan statistik. Admin bisa
-  menghapus pengguna, room, riwayat anonymous (per pengguna atau
-  semua), dan membersihkan pesan lama, semuanya dengan konfirmasi.
+- **Kendali data admin**: di `/admin` ada **tabel daftar user
+  terdaftar** (status aktif, ada/tidaknya kata sandi, jumlah pesan),
+  daftar room, antrean anonymous, dan statistik. Admin bisa **mengedit
+  username user** (pesan, tag, lencana, dan room chat pribadi ikut
+  pindah; chat pribadi lama terenkripsi mungkin tidak bisa dibuka lagi
+  karena kunci privat terikat username di browser pengguna), **mereset
+  atau menghapus kata sandi user**, menghapus pengguna, room, riwayat
+  anonymous (per pengguna atau semua), dan membersihkan pesan lama,
+  semuanya dengan konfirmasi.
 - **Enkripsi end-to-end yang jujur**: chat pribadi `@username`
   terenkripsi di browser peserta (ECDH P-256 + AES-GCM). Kunci privat
   hanya di browser masing-masing, kunci publik di profil. Server dan
@@ -189,7 +210,12 @@ mode demo lokal dua panel akun.
 2. Buka **SQL Editor**, lalu jalankan isi file
    [`supabase/schema.sql`](supabase/schema.sql). Skrip ini aman dijalankan
    ulang. Untuk reset total (hapus semua tabel `cs_*` lalu buat ulang),
-   pakai [`supabase/reset.sql`](supabase/reset.sql).
+   pakai [`supabase/reset.sql`](supabase/reset.sql). Bila database sudah
+   jalan dan hanya mau update 2026-12-17 (kata sandi user, edit
+   username, multi AI aktif + username AI, lencana kustom) tanpa
+   menghapus data, jalankan
+   [`supabase/update-2026-12-17.sql`](supabase/update-2026-12-17.sql)
+   saja; hasil cek di bawahnya harus `true` semua.
 3. Buka **Project Settings > API**, salin **Project URL** dan
    **publishable/anon key**.
 4. Buat file `.env.local` dari `.env.example`:
@@ -230,17 +256,22 @@ tidak keluar ke penyedia AI.
 
 ### Konfigurasi langkah demi langkah
 
-1. Jalankan ulang `supabase/schema.sql` di Supabase SQL Editor.
+1. Jalankan ulang `supabase/schema.sql` di Supabase SQL Editor
+   (atau `supabase/ai-fix.sql` saja untuk perbaikan AI).
 2. Di Vercel: Settings, Environment Variables, tambahkan
-   `SUPABASE_SERVICE_ROLE_KEY` (dari Supabase Dashboard, Project
-   Settings, API, service_role). **Jangan** beri awalan `NEXT_PUBLIC_`.
-   Lalu redeploy. Tanpa env ini server tidak bisa membaca API key AI
-   dari Supabase, jadi AI belum bisa menjawab.
+   `SUPABASE_SERVICE_ROLE_KEY` berisi kunci **sb_secret_...** dari
+   Supabase Dashboard, Project Settings, API Keys (atau service_role
+   legacy). Jangan pakai sb_publishable_... di env ini, dan
+   **jangan** beri awalan `NEXT_PUBLIC_`. Lalu redeploy. Tanpa env
+   ini server tidak bisa membaca API key AI dari Supabase.
 3. Buka `/admin` langsung lewat URL, login akun admin.
-4. Bagian **Akun AI di Supabase**: tambah akun, pilih preset penyedia
+4. Bagian **Akun AI di Supabase**: pilih preset penyedia
    (Groq/Gemini/OpenRouter/OpenAI/custom), isi label, nama AI
-   (mis. Muse), API key, base URL, model. Klik **Simpan akun ini ke
-   Supabase**, **Jadikan aktif**, lalu **Tes koneksi AI**.
+   (mis. Muse AI), API key, base URL, model. Klik **Simpan akun ini
+   ke Supabase**. Akun satu-satunya, atau bila akun aktif lama API
+   key-nya kosong, otomatis jadi aktif; selain itu klik **Jadikan
+   aktif**. Panel **Status AI server** di bagian itu harus berbunyi
+   AI siap dipakai, lalu klik **Tes koneksi AI**.
 5. Di room, tulis `@muse halo` atau `@ai halo`. AI menjawab sebagai
    peserta room. Statistik token per akun tampil di /admin, dicatat
    server dari respons penyedia.
@@ -273,6 +304,30 @@ room, pengirim, waktu, dan tombol hapus. Foto sekali lihat yang sudah
 dilihat datanya sudah terhapus, statusnya tampil apa adanya. Chat
 pribadi terenkripsi tampil sebagai ciphertext, admin tidak bisa
 membacanya.
+
+## Kantor AI 3D (/kantor)
+
+Menu **🏢 Kantor AI 3D** di layar awal membuka halaman `/kantor`:
+gedung kantor bertingkat gaya rumah boneka 3D (CSS 3D isometrik,
+tanpa Three.js/WebGL agar ringan dan andal di HP; seret untuk
+memutar, tombol untuk zoom) berisi ruangan-ruangan per divisi.
+AI agent yang aktif tampil sebagai karakter beranimasi bekerja di
+ruangan penempatannya, lengkap dengan nama, @username, dan status
+🟢 Bekerja (baru dipakai menjawab di room dalam 10 menit terakhir)
+atau 🟡 Siaga. Klik karakter atau ruangan untuk info dan tombol
+men-tag AI itu di room Diskusi Bersama Admin. AI aktif yang belum
+ditempatkan tampil di lobi; AI nonaktif tidak tampil.
+
+Admin mengatur semuanya dari `/admin` bagian **Kantor 3D**: judul,
+divisi (nama, ikon, warna, tambah/hapus), gedung (tambah/hapus,
+jumlah lantai), ruangan (nama, lantai, divisi, tambah/hapus), dan
+penempatan tiap AI agent ke ruangan plus jabatannya. Tata letak
+tersimpan di Supabase tabel `cs_office` lewat RPC sesi admin dan
+berubah realtime di halaman kantor. Publik hanya bisa membaca.
+Jalankan `supabase/update-2026-12-17-kantor3d.sql` sekali di SQL
+Editor; sebelum itu halaman kantor menampilkan tata letak bawaan.
+Kode kantor dimuat dinamis hanya saat `/kantor` dibuka, halaman
+utama tetap ringan.
 
 ## Rencana bot musik YouTube
 
@@ -311,9 +366,13 @@ app/
   page.tsx               Halaman utama = chat room
   room/page.tsx          Route lama /room, komponen yang sama
   components/RoomChat.tsx  UI + logika chat room dan pemanggilan AI
+  kantor/page.tsx        Route /kantor, memuat kantor 3D secara dinamis
+  components/Office3D.tsx  Gedung kantor 3D + karakter AI agent
   admin/page.tsx         Halaman admin: aturan, tabel pesan/foto, AI Supabase
+  admin/OfficeAdmin.tsx  Editor gedung/divisi/ruangan/penempatan AI
   api/ai/route.ts        Route server AI agent (cadangan env AI_API_KEY)
 lib/
+  office.ts              Tata letak Kantor 3D, divisi, penempatan AI
   supabase.ts            Klien Supabase opsional + deteksi konfigurasi
   ai-config.ts           Multi akun AI + statistik token localStorage
   profile.ts             Profil username/foto + deteksi negara

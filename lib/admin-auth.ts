@@ -212,6 +212,7 @@ export type AdminOverview = {
     country_code: string;
     has_avatar: boolean;
     has_public_key: boolean;
+    has_password?: boolean;
     created_at: string;
     updated_at: string;
     last_seen_at: string | null;
@@ -260,7 +261,7 @@ async function adminRpc<T>(fn: string, args: Record<string, unknown> = {}): Prom
       .join(" - ");
     throw new Error(
       `Gagal (${fn}): ${detail || "error tidak dikenal"}. ` +
-        "Bila kodenya PGRST202, jalankan supabase/ai-fix.sql di SQL Editor lalu coba lagi.",
+        "Bila kodenya PGRST202, jalankan file supabase/update-*.sql terbaru (termasuk update-2026-12-17-kantor3d.sql untuk Kantor 3D) di SQL Editor lalu coba lagi.",
     );
   }
   if (data === false || data === null || data === -1) {
@@ -293,6 +294,35 @@ export async function fetchAdminOverview(): Promise<AdminOverview> {
 /** Hapus profil pengguna beserta pesan yang memakai username itu. */
 export function adminDeleteProfile(username: string): Promise<boolean> {
   return adminRpc<boolean>("cs_admin_delete_profile", { p_username: username });
+}
+
+/** Ganti username user (pesan, tag, lencana, room DM ikut pindah). */
+export async function adminRenameUser(oldUsername: string, newUsername: string): Promise<string> {
+  const result = await adminRpc<string>("cs_admin_rename_user", {
+    p_old: oldUsername, p_new: newUsername,
+  });
+  const messages: Record<string, string> = {
+    ok: `Username @${oldUsername} diganti menjadi @${newUsername}.`,
+    sudah_dipakai: `Username @${newUsername} sudah dipakai pengguna lain.`,
+    tidak_ditemukan: `Pengguna @${oldUsername} tidak ditemukan.`,
+    username_tidak_valid: "Username baru minimal 3 karakter, hanya huruf kecil, angka, garis bawah.",
+    sama: "Username baru sama dengan yang lama.",
+  };
+  if (result !== "ok") throw new Error(messages[result] || `Gagal mengganti username (${result}).`);
+  return messages.ok;
+}
+
+/** Reset kata sandi user; password kosong = hapus kata sandi. */
+export async function adminResetUserPassword(username: string, password: string): Promise<string> {
+  if (password && password.length < 6) throw new Error("Kata sandi minimal 6 karakter.");
+  const salt = password ? makeSalt() : "";
+  const hash = password ? await hashPassword(salt, password) : "";
+  await adminRpc<boolean>("cs_admin_reset_user_password", {
+    p_username: username, p_hash: hash, p_salt: salt,
+  });
+  return password
+    ? `Kata sandi @${username} direset. Sampaikan kata sandi barunya ke pengguna secara pribadi.`
+    : `Kata sandi @${username} dihapus. Akunnya kembali tanpa kata sandi.`;
 }
 
 /** Hapus room beserta semua pesannya. */
@@ -353,4 +383,9 @@ export async function fetchAdminPhotos(category: string): Promise<AdminPhotoRow[
 }
 export function adminDeleteMessage(id: string): Promise<boolean> {
   return adminRpc<boolean>("cs_admin_delete_message", { p_id: id });
+}
+
+/** Simpan tata letak Kantor 3D; wajib sesi admin (RPC cs_admin_office_save). */
+export async function saveOfficeLayoutRemote(layout: unknown): Promise<void> {
+  await adminRpc<boolean>("cs_admin_office_save", { p_layout: layout });
 }

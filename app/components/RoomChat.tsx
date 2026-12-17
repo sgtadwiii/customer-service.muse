@@ -13,6 +13,8 @@ import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { DEFAULT_AI_NAME } from "@/lib/ai-config";
 import {
   DEFAULT_SETTINGS,
+  badgeInfo,
+  type UserBadgeKind,
   SETTINGS_STORAGE_KEY,
   fetchSettings,
   loadLocalSettings,
@@ -26,7 +28,10 @@ import {
   countryName,
   flagEmoji,
   loadProfile,
+  profilePasswordSalt,
   resizeAvatarFile,
+  setProfilePassword,
+  verifyProfilePassword,
   saveProfile,
   type UserProfile,
 } from "@/lib/profile";
@@ -239,15 +244,22 @@ function storeDemoMessages(roomCode: string, messages: RoomMessage[]) {
   }
 }
 
-function aiQuestionFrom(body: string): string | null {
-  const match = body.match(/@(ai|muse)\b/i);
+// Tag AI: @muse/@ai = AI utama, @username = AI aktif dengan
+// username itu (daftar dari server /api/ai, tanpa API key).
+function aiQuestionFrom(
+  body: string, aiUsernames: string[],
+): { tag: string; question: string } | null {
+  const tags = Array.from(new Set(["muse", "ai", ...aiUsernames]));
+  const match = body.match(new RegExp(`@(${tags.join("|")})\\b`, "i"));
   if (!match || match.index === undefined) return null;
   const question = (body.slice(0, match.index) + body.slice(match.index + match[0].length))
     .replace(/\s+/g, " ")
     .trim();
-  return question || "Halo, perkenalkan dirimu singkat dan tanyakan apa yang bisa kamu bantu.";
+  return {
+    tag: match[1].toLowerCase(),
+    question: question || "Halo, perkenalkan dirimu singkat dan tanyakan apa yang bisa kamu bantu.",
+  };
 }
-
 
 // Fondasi bot musik: .play/@play dikenali sekarang, antrean dicatat dan
 // bot membalas statusnya. Pemutaran YouTube sungguhan menyusul dan harus
@@ -345,10 +357,15 @@ function dmRoomCode(a: string, b: string) {
   return `DM-${first}-${second}`.toUpperCase().slice(0, 64);
 }
 
-function VerifiedBadge() {
+function UserBadge({ kind }: { kind: UserBadgeKind }) {
+  const info = badgeInfo(kind);
   return (
-    <span className="verified-badge" title="Admin terverifikasi" aria-label="Admin terverifikasi">
-      ✓
+    <span
+      className={`user-badge badge-${kind}`}
+      title={info.label}
+      aria-label={info.label}
+    >
+      {info.symbol}
     </span>
   );
 }
@@ -378,6 +395,15 @@ export default function RoomChat() {
   const [busy, setBusy] = useState(false);
   const [serverAiReady, setServerAiReady] = useState(false);
   const [serverAiName, setServerAiName] = useState(DEFAULT_AI_NAME);
+  // AI aktif bersamaan dari server: hanya username + nama, tanpa key.
+  const [aiAccounts, setAiAccounts] = useState<Array<{ username: string; name: string }>>([]);
+  const [aiTypingName, setAiTypingName] = useState("");
+  const [profileNewPassword, setProfileNewPassword] = useState("");
+  const [profileCurrentPassword, setProfileCurrentPassword] = useState("");
+  const [profileHasPassword, setProfileHasPassword] = useState<boolean | null>(null);
+  const [senderInfo, setSenderInfo] = useState<{
+    username: string; displayName: string; country: string; lastSeen: string | null;
+  } | null>(null);
   const [replyTo, setReplyTo] = useState<RoomMessage | null>(null);
   const [highlightId, setHighlightId] = useState("");
   const [notifPermission, setNotifPermission] = useState<string>("default");
@@ -471,8 +497,17 @@ export default function RoomChat() {
 
   const myDisplayName = profile.displayName || accountName;
   const anonymous = roomKind === "anon";
-  const isVerified = (username?: string) =>
-    Boolean(username && settings.verifiedUsernames.includes(username.toLowerCase()));
+  const aiUsernames = aiAccounts.map((account) => account.username);
+  // Lencana dari aturan admin; AI aktif otomatis berlencana AI.
+  const badgeFor = (username?: string): UserBadgeKind | null => {
+    if (!username) return null;
+    const clean = username.toLowerCase();
+    return settings.userBadges[clean] || (aiUsernames.includes(clean) ? "ai" : null);
+  };
+  const isAiSender = (message: RoomMessage) =>
+    Boolean(message.sender_session?.startsWith("ai")) ||
+    Boolean(message.sender_username && aiUsernames.includes(message.sender_username)) ||
+    message.sender_name === aiName || message.sender_name === DEFAULT_AI_NAME;
   // Pengguna lain yang sedang online di chat ini (bukan kita sendiri).
   const othersOnline = online.filter(
     (entry) => entry.session && entry.session !== anonSessionRef.current,
@@ -496,6 +531,14 @@ export default function RoomChat() {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = cleanRoomCode(params.get("room") || "");
     if (fromUrl) setRoomCode(fromUrl);
+    // Dari Kantor 3D: ?tag=username menyiapkan tag AI di kotak ketik,
+    // pengguna tinggal masuk room lalu menekan kirim.
+    const tagFromUrl = (params.get("tag") || "")
+      .toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24);
+    if (tagFromUrl.length >= 3) {
+      setDraft(`@${tagFromUrl} `);
+      setStatus(`Tag @${tagFromUrl} siap. Masuk Diskusi Bersama Admin, lalu kirim pesannya.`);
+    }
     const savedName = localStorage.getItem("cs-muse-room-name");
     if (savedName) setAccountName(savedName);
     const loaded = loadProfile();
@@ -557,12 +600,16 @@ export default function RoomChat() {
     fetch(`${BASE_PATH}/api/ai`)
       .then(async (response) => {
         if (!response.ok) throw new Error("unavailable");
-        return (await response.json()) as { configured?: boolean; name?: string };
+        return (await response.json()) as {
+          configured?: boolean; name?: string;
+          accounts?: Array<{ username: string; name: string }>;
+        };
       })
       .then((data) => {
         if (!cancelled) {
           setServerAiReady(Boolean(data.configured));
           if (data.name) setServerAiName(data.name);
+          if (Array.isArray(data.accounts)) setAiAccounts(data.accounts);
         }
       })
       .catch(() => {
@@ -718,10 +765,21 @@ export default function RoomChat() {
             .eq("username", username)
             .maybeSingle();
           if (existing && profile.username !== username) {
-            setStatus(
-              `Username @${username} sudah dipakai${existing.display_name ? ` oleh ${existing.display_name}` : ""}. Pilih username lain.`,
-            );
-            return;
+            // Username sudah terdaftar: hanya bisa diklaim di browser
+            // ini bila akunnya punya kata sandi dan kata sandinya benar.
+            const salt = await profilePasswordSalt(username);
+            if (!salt) {
+              setStatus(
+                `Username @${username} sudah dipakai${existing.display_name ? ` oleh ${existing.display_name}` : ""} dan belum punya kata sandi, jadi tidak bisa diklaim dari browser lain. Pilih username lain, atau minta admin meresetnya.`,
+              );
+              return;
+            }
+            if (!(await verifyProfilePassword(username, profileCurrentPassword))) {
+              setStatus(
+                `Username @${username} dilindungi kata sandi. Isi kata sandi akun itu di kolom "Kata sandi saat ini" untuk masuk sebagai @${username}.`,
+              );
+              return;
+            }
           }
           // Kunci publik enkripsi chat pribadi diterbitkan di profil;
           // kunci privat tetap hanya di browser ini.
@@ -762,6 +820,20 @@ export default function RoomChat() {
             setStatus(
               "Profil tersimpan di browser ini.",
             );
+          } else if (profileNewPassword) {
+            try {
+              await setProfilePassword(username, profileNewPassword, profileCurrentPassword);
+              setProfileHasPassword(true);
+              setProfileNewPassword("");
+              setProfileCurrentPassword("");
+              setStatus(`Profil @${username} tersimpan dan kata sandi akun diatur.`);
+            } catch (passwordError) {
+              setStatus(
+                passwordError instanceof Error
+                  ? `Profil tersimpan, tetapi kata sandi gagal diatur: ${passwordError.message}`
+                  : "Profil tersimpan, tetapi kata sandi gagal diatur.",
+              );
+            }
           } else {
             setStatus(`Profil @${username} tersimpan.`);
           }
@@ -781,6 +853,15 @@ export default function RoomChat() {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (homePanel !== "profile" || !profile.username || !supabaseReady) return;
+    let cancelled = false;
+    void profilePasswordSalt(profile.username).then((salt) => {
+      if (!cancelled) setProfileHasPassword(Boolean(salt));
+    });
+    return () => { cancelled = true; };
+  }, [homePanel, profile.username, supabaseReady]);
 
   async function handleAvatarChange(file: File | null) {
     if (!file) return;
@@ -1867,7 +1948,9 @@ export default function RoomChat() {
         );
         return null;
       }
-      const senderUsername = anonymous ? "" : profile.username;
+      const senderUsername = extra?.sender_session?.startsWith("ai")
+        ? extra?.sender_username || ""
+        : anonymous ? "" : profile.username;
       const senderSession =
         extra?.sender_session || (supabaseReady ? anonSessionRef.current : "");
       // Chat pribadi: enkripsi end-to-end di browser sebelum dikirim.
@@ -1976,10 +2059,12 @@ export default function RoomChat() {
   );
 
   const askAi = useCallback(
-    async (question: string) => {
+    async (question: string, tag = "muse") => {
       if (aiTyping) return;
       const history = messagesRef.current.slice(-12).map((message) => ({
         role:
+          message.sender_session?.startsWith("ai") ||
+          (message.sender_username && aiUsernames.includes(message.sender_username)) ||
           message.sender_name === aiName || message.sender_name === DEFAULT_AI_NAME
             ? ("assistant" as const)
             : ("user" as const),
@@ -1988,30 +2073,40 @@ export default function RoomChat() {
             : message.kind === "photo" ? "(foto)" : message.body,
         name: message.sender_name,
       }));
+      const target = aiAccounts.find((account) => account.username === tag);
+      setAiTypingName(target?.name || aiName);
       setAiTyping(true);
       try {
         const response = await fetch(`${BASE_PATH}/api/ai`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question, history }),
+          body: JSON.stringify({ question, history, tag }),
         });
         const data = (await response.json().catch(() => null)) as {
-          configured?: boolean; reply?: string; error?: string; name?: string;
+          configured?: boolean; reply?: string; error?: string;
+          name?: string; username?: string;
         } | null;
         if (!response.ok || !data?.reply) {
           if (data && data.configured === false) setServerAiReady(false);
           setStatus(data?.error || "AI belum tersedia saat ini.");
           return;
         }
-        if (data.name) setServerAiName(data.name);
-        await postMessage(data.name || aiName, data.reply.slice(0, 1000), { sender_session: "ai" });
+        if (data.name && (tag === "muse" || tag === "ai")) setServerAiName(data.name);
+        const username = data.username || tag;
+        await postMessage(data.name || aiName, data.reply.slice(0, 1000), {
+          sender_session: `ai:${username}`,
+          sender_username: username,
+        });
       } catch {
         setStatus("AI tidak bisa dihubungi. Coba lagi nanti.");
       } finally {
         setAiTyping(false);
+        setAiTypingName("");
       }
     },
-    [aiTyping, postMessage, aiName],
+    // aiUsernames/aiAccounts dibaca untuk riwayat + nama mengetik.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [aiTyping, postMessage, aiName, aiAccounts],
   );
 
   // Fondasi bot musik: catat antrean + balas status, belum memutar audio.
@@ -2058,10 +2153,10 @@ export default function RoomChat() {
     }
     const play = playCommandFrom(body);
     if (play !== null && roomKind !== "dm") { void handlePlayCommand(play); return; }
-    const question = aiQuestionFrom(body);
-    if (question && roomKind === "dm") {
+    const aiCall = aiQuestionFrom(body, aiUsernames);
+    if (aiCall && roomKind === "dm") {
       setStatus("AI tidak dipakai di chat pribadi terenkripsi, agar isi chat tidak keluar ke penyedia AI.");
-    } else if (question) void askAi(question);
+    } else if (aiCall) void askAi(aiCall.question, aiCall.tag);
   }
 
   async function sendDemoMessage(account: DemoAccount, forceAi = false) {
@@ -2082,8 +2177,8 @@ export default function RoomChat() {
     if (!sent) return;
     const play = playCommandFrom(body);
     if (play !== null && roomKind !== "dm") { void handlePlayCommand(play); return; }
-    const question = aiQuestionFrom(body);
-    if (question) void askAi(question);
+    const aiCall = aiQuestionFrom(body, aiUsernames);
+    if (aiCall) void askAi(aiCall.question, aiCall.tag);
     else if (forceAi) void askAi(body);
   }
 
@@ -2346,6 +2441,27 @@ export default function RoomChat() {
     await postMessage(joinedName, `Username saya @${profile.username}, tag saya untuk chat pribadi ya.`);
   }
 
+  async function loadSenderInfo(username: string) {
+    if (!username) return;
+    if (!supabaseReady) {
+      setSenderInfo({ username, displayName: username, country: "", lastSeen: null });
+      return;
+    }
+    const supabase = getSupabase();
+    if (!supabase) return;
+    const { data } = await supabase
+      .from("cs_profiles")
+      .select("username, display_name, country_code, last_seen_at")
+      .eq("username", username)
+      .maybeSingle();
+    setSenderInfo({
+      username,
+      displayName: data?.display_name || username,
+      country: data?.country_code || "",
+      lastSeen: data?.last_seen_at || null,
+    });
+  }
+
   function avatarFor(message: RoomMessage, isAi: boolean) {
     if (anonymous) {
       return (
@@ -2370,7 +2486,8 @@ export default function RoomChat() {
   function renderBody(body: string) {
     const parts = body.split(/(@[a-z0-9_]{3,24})/gi);
     return parts.map((part, index) => {
-      if (/^@[a-z0-9_]{3,24}$/i.test(part) && !["@ai", "@muse", "@play"].includes(part.toLowerCase())) {
+      const aiTags = ["@ai", "@muse", "@play", ...aiUsernames.map((u) => `@${u}`)];
+      if (/^@[a-z0-9_]{3,24}$/i.test(part) && !aiTags.includes(part.toLowerCase())) {
         const username = part.slice(1).toLowerCase();
         return (
           <button
@@ -2384,7 +2501,7 @@ export default function RoomChat() {
           </button>
         );
       }
-      if (/^@(ai|muse|play)$/i.test(part)) {
+      if (aiTags.includes(part.toLowerCase())) {
         return <span key={index} className="mention-link mention-ai">{part}</span>;
       }
       return <span key={index}>{part}</span>;
@@ -2474,7 +2591,7 @@ export default function RoomChat() {
               ? message.sender_session === viewerSession ||
                 message.sender_session === historyEntry?.session
               : message.sender_name === viewerName;
-            const isAi = message.sender_name === aiName || message.sender_name === DEFAULT_AI_NAME;
+            const isAi = isAiSender(message);
             const day = dayLabel(message.created_at);
             const showDay = day !== lastDay;
             lastDay = day;
@@ -2497,21 +2614,39 @@ export default function RoomChat() {
                   </div>
                 ) : null}
                 <div className={mine ? "room-row mine tg-row" : "room-row theirs tg-row"}>
-                  {!mine ? avatarFor(message, isAi) : null}
+                  {!mine ? (
+                    anonymous ? avatarFor(message, isAi) : (
+                      <button
+                        type="button"
+                        className="avatar-btn"
+                        title="Info pengguna"
+                        aria-label={`Info ${message.sender_name}`}
+                        onClick={() => { setSenderInfo(null); setActionMenu({ message, mine, viewerName, viewerSession }); }}
+                      >
+                        {avatarFor(message, isAi)}
+                      </button>
+                    )
+                  ) : null}
                   <div
                     className={mine ? "room-bubble mine tg-bubble" : isAi ? "room-bubble ai theirs tg-bubble" : "room-bubble theirs tg-bubble"}
                     {...bubbleLongPressProps(message, mine, viewerName, viewerSession)}
                   >
                     {!mine ? (
                       <strong>
-                        {anonymous && !isAi ? "Orang Asing" : message.sender_name}
-                        {!anonymous && isVerified(message.sender_username) ? (
-                          <VerifiedBadge />
-                        ) : null}
-                        {!anonymous && message.sender_username ? (
-                          <span className="username-tag">@{message.sender_username}</span>
-                        ) : null}
-                                              </strong>
+                        {anonymous && !isAi ? "Orang Asing" : (
+                          <button
+                            type="button"
+                            className="sender-name-btn"
+                            title="Info pengguna"
+                            onClick={() => { setSenderInfo(null); setActionMenu({ message, mine, viewerName, viewerSession }); }}
+                          >
+                            {message.sender_name}
+                          </button>
+                        )}
+                        {!anonymous && badgeFor(message.sender_username) ? (
+                          <UserBadge kind={badgeFor(message.sender_username)!} />
+                        ) : isAi ? <UserBadge kind="ai" /> : null}
+                      </strong>
                     ) : null}
                     {message.reply_to_sender ? (
                       <button type="button" className="reply-quote" onClick={() => {
@@ -2699,8 +2834,8 @@ export default function RoomChat() {
               AI
             </span>
             <div className="room-bubble ai typing-bubble-wrap">
-              <strong>{aiName}</strong>
-              <span className="typing-dots" aria-label={`${aiName} sedang mengetik`}>
+              <strong>{aiTypingName || aiName}<UserBadge kind="ai" /></strong>
+              <span className="typing-dots" aria-label={`${aiTypingName || aiName} sedang mengetik`}>
                 <i />
                 <i />
                 <i />
@@ -2744,11 +2879,14 @@ export default function RoomChat() {
           if (!match || disabled || anonymous) return null;
           const q = match[1].toLowerCase();
           const candidates = [
-            { username: "muse", name: aiName },
-            { username: "ai", name: aiName },
+            { username: "muse", name: `${aiName} (AI utama)` },
+            { username: "ai", name: `${aiName} (AI utama)` },
+            ...aiAccounts.map((a) => ({ username: a.username, name: `${a.name} (AI)` })),
             { username: "play", name: "Muse Bot musik" },
             ...online.filter((e) => e.username).map((e) => ({ username: e.username, name: e.name })),
-            ...messages.filter((m) => m.sender_username).map((m) => ({ username: m.sender_username || "", name: m.sender_name })),
+            ...messages
+              .filter((m) => m.sender_username && !aiUsernames.includes(m.sender_username))
+              .map((m) => ({ username: m.sender_username || "", name: m.sender_name })),
           ].filter((c, i, arr) => c.username && c.username !== profile.username && c.username.startsWith(q) && arr.findIndex((x) => x.username === c.username) === i).slice(0, 8);
           if (!candidates.length) return null;
           return (
@@ -2917,10 +3055,38 @@ export default function RoomChat() {
           </select>
           <span className="hint">Hanya negara, bukan lokasi presisi.</span>
         </label>
+        <label>
+          Kata sandi akun {profileHasPassword ? "(sudah aktif 🔐)" : "(opsional, untuk melindungi @username)"}
+          <input
+            type="password"
+            value={profileCurrentPassword}
+            onChange={(event) => setProfileCurrentPassword(event.target.value)}
+            placeholder={
+              profileHasPassword
+                ? "Kata sandi saat ini (wajib bila ganti kata sandi)"
+                : "Kata sandi saat ini (bila masuk sebagai username terdaftar)"
+            }
+            autoComplete="current-password"
+            maxLength={128}
+          />
+          <input
+            type="password"
+            value={profileNewPassword}
+            onChange={(event) => setProfileNewPassword(event.target.value)}
+            placeholder={profileHasPassword ? "Kata sandi baru (kosongkan bila tidak ganti)" : "Buat kata sandi baru, min. 6 karakter"}
+            autoComplete="new-password"
+            maxLength={128}
+          />
+          <span className="hint">
+            Tersimpan ter-hash di database, bukan teks biasa. Dengan kata sandi,
+            @username kamu bisa dipakai lagi di browser/HP lain dan tidak bisa
+            diklaim orang lain. Lupa kata sandi? Minta admin meresetnya.
+          </span>
+        </label>
         <button type="submit" className="primary-btn" disabled={busy}>
           Simpan profil
         </button>
-        <p className="hint">Foto & @username tampil di room dan chat pribadi, disembunyikan di anonymous.</p>
+        <p className="hint">Foto & @username tampil di room dan chat pribadi, disembunyikan di anonymous. @username tidak tampil di bubble pesan; tahan/klik pesan untuk info pengguna dan chat pribadi.</p>
       </form>
     );
   }
@@ -3053,7 +3219,7 @@ export default function RoomChat() {
             </span>
             <span className="online-name">
               {entry.name}
-              {isVerified(entry.username) ? <VerifiedBadge /> : null}
+              {badgeFor(entry.username) ? <UserBadge kind={badgeFor(entry.username)!} /> : null}
               {entry.name === joinedName ? " (kamu)" : ""} {flagEmoji(entry.country)}
               {entry.username ? <span className="username-tag">@{entry.username}</span> : null}
             </span>
@@ -3167,7 +3333,7 @@ export default function RoomChat() {
                   {profile.username ? (
                     <>
                       @{profile.username}
-                      {isVerified(profile.username) ? <VerifiedBadge /> : null}{" "}
+                      {badgeFor(profile.username) ? <UserBadge kind={badgeFor(profile.username)!} /> : null}{" "}
                       {flagEmoji(profile.countryCode)}
                     </>
                   ) : (
@@ -3245,6 +3411,9 @@ export default function RoomChat() {
                 homePanel === "profile",
               )}
               {homeRow("🔔", "Notifikasi", notifPermission === "granted" ? "Aktif, pesan masuk muncul & berbunyi" : "Aktifkan agar pesan masuk muncul & berbunyi", () => void enableNotifications())}
+              {homeRow("🏢", "Kantor AI 3D", "Lihat AI agent bekerja per divisi", () => {
+                window.location.href = `${BASE_PATH}/kantor`;
+              })}
             </nav>
 
             {homePanel === "room" ? (
@@ -3504,6 +3673,36 @@ export default function RoomChat() {
           onClick={() => setActionMenu(null)}
         >
           <div className="msg-menu" onClick={(event) => event.stopPropagation()}>
+            {!anonymous ? (
+              <div className="msg-menu-sender">
+                {avatarFor(actionMenu.message, isAiSender(actionMenu.message))}
+                <div>
+                  <strong>
+                    {actionMenu.message.sender_name}
+                    {badgeFor(actionMenu.message.sender_username) ? (
+                      <UserBadge kind={badgeFor(actionMenu.message.sender_username)!} />
+                    ) : isAiSender(actionMenu.message) ? <UserBadge kind="ai" /> : null}
+                  </strong>
+                  <span>
+                    {actionMenu.message.sender_username
+                      ? `@${actionMenu.message.sender_username}`
+                      : "tanpa username"}
+                    {isAiSender(actionMenu.message)
+                      ? " • AI, tag @username-nya untuk bertanya"
+                      : ""}
+                  </span>
+                  {senderInfo && senderInfo.username === actionMenu.message.sender_username ? (
+                    <span>
+                      {senderInfo.displayName}
+                      {senderInfo.country ? ` • ${flagEmoji(senderInfo.country)} ${countryName(senderInfo.country)}` : ""}
+                      {senderInfo.lastSeen
+                        ? ` • terakhir aktif ${dateTimeLabel(senderInfo.lastSeen)}`
+                        : ""}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
             <p className="msg-menu-preview">
               {actionMenu.message.recalled
                 ? "🚫 Pesan ini ditarik"
@@ -3556,6 +3755,29 @@ export default function RoomChat() {
               ) : null}
             </div>
             <div className="msg-menu-actions">
+              {!anonymous && actionMenu.message.sender_username && !isAiSender(actionMenu.message) ? (
+                <button
+                  type="button"
+                  onClick={() => void loadSenderInfo(actionMenu.message.sender_username || "")}
+                >
+                  👤 Info pengguna
+                </button>
+              ) : null}
+              {!anonymous && !actionMenu.mine && roomKind !== "dm" &&
+              actionMenu.message.sender_username &&
+              actionMenu.message.sender_username !== profile.username &&
+              !isAiSender(actionMenu.message) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = actionMenu.message.sender_username || "";
+                    setActionMenu(null);
+                    void startDm(target);
+                  }}
+                >
+                  💬 Chat pribadi @{actionMenu.message.sender_username}
+                </button>
+              ) : null}
               <button type="button" onClick={() => { setReplyTo(actionMenu.message); setActionMenu(null); }}>
                 ↩ Balas pesan
               </button>

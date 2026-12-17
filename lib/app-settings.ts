@@ -30,13 +30,37 @@ export type AppSettings = {
   anonymousEnabled: boolean;
   /** Pengumuman singkat admin di halaman awal (boleh kosong). */
   announcement: string;
-  /** Username yang diberi centang biru admin terverifikasi. */
+  /** Username yang diberi centang biru admin terverifikasi (kompat lama). */
   verifiedUsernames: string[];
+  /** Lencana kustom per username, diatur admin dari daftar terdaftar. */
+  userBadges: Record<string, UserBadgeKind>;
   /** Fitur hapus pesan sendiri di room grup. */
   groupAllowDelete: boolean;
   /** Fitur tarik pesan sendiri di room grup. */
   groupAllowRecall: boolean;
 };
+
+/** Jenis lencana/logo di samping nama pengguna. */
+export type UserBadgeKind =
+  | "verified" | "ai" | "admin" | "moderator" | "developer" | "star" | "bot";
+
+export const BADGE_KINDS: Array<{ kind: UserBadgeKind; label: string; symbol: string }> = [
+  { kind: "verified", label: "Centang biru terverifikasi", symbol: "✓" },
+  { kind: "ai", label: "AI", symbol: "AI" },
+  { kind: "admin", label: "Admin", symbol: "🛡" },
+  { kind: "moderator", label: "Moderator", symbol: "⚖" },
+  { kind: "developer", label: "Developer", symbol: "</>" },
+  { kind: "star", label: "Bintang / VIP", symbol: "★" },
+  { kind: "bot", label: "Bot", symbol: "🤖" },
+];
+
+export function badgeInfo(kind: UserBadgeKind) {
+  return BADGE_KINDS.find((item) => item.kind === kind) || BADGE_KINDS[0];
+}
+
+function cleanBadgeUsername(value: unknown): string {
+  return String(value).toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "").slice(0, 24);
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   messageTtlHours: 12,
@@ -50,6 +74,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   anonymousEnabled: true,
   announcement: "",
   verifiedUsernames: [],
+  userBadges: {},
   groupAllowDelete: true,
   groupAllowRecall: true,
 };
@@ -74,19 +99,38 @@ export function normalizeSettings(raw: unknown): AppSettings {
     anonymousEnabled: value.anonymousEnabled !== false,
     announcement:
       typeof value.announcement === "string" ? value.announcement.slice(0, 200) : "",
-    verifiedUsernames: Array.isArray(value.verifiedUsernames)
-      ? Array.from(
-          new Set(
-            value.verifiedUsernames
-              .map((item) =>
-                String(item).toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "").slice(0, 24),
-              )
-              .filter((item) => item.length >= 3),
-          ),
-        ).slice(0, 50)
-      : [],
+    ...normalizeBadges(value),
     groupAllowDelete: value.groupAllowDelete !== false,
     groupAllowRecall: value.groupAllowRecall !== false,
+  };
+}
+
+// Lencana: data lama verifiedUsernames menjadi lencana "verified",
+// userBadges menimpanya. verifiedUsernames dipertahankan sebagai
+// daftar username berlencana centang biru untuk kompatibilitas.
+function normalizeBadges(value: Partial<AppSettings>): {
+  verifiedUsernames: string[];
+  userBadges: Record<string, UserBadgeKind>;
+} {
+  const badges: Record<string, UserBadgeKind> = {};
+  if (Array.isArray(value.verifiedUsernames)) {
+    for (const item of value.verifiedUsernames) {
+      const username = cleanBadgeUsername(item);
+      if (username.length >= 3) badges[username] = "verified";
+    }
+  }
+  if (value.userBadges && typeof value.userBadges === "object") {
+    for (const [rawUsername, rawKind] of Object.entries(value.userBadges)) {
+      const username = cleanBadgeUsername(rawUsername);
+      const kind = BADGE_KINDS.find((item) => item.kind === rawKind)?.kind;
+      if (username.length >= 3 && kind) badges[username] = kind;
+    }
+  }
+  const entries = Object.entries(badges).slice(0, 100);
+  const userBadges = Object.fromEntries(entries) as Record<string, UserBadgeKind>;
+  return {
+    userBadges,
+    verifiedUsernames: entries.filter(([, kind]) => kind === "verified").map(([u]) => u),
   };
 }
 
