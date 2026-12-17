@@ -252,12 +252,19 @@ async function adminRpc<T>(fn: string, args: Record<string, unknown> = {}): Prom
     ...args,
   });
   if (error) {
+    // Tampilkan error asli Supabase ke admin, jangan ditelan pesan
+    // generik: kode seperti PGRST202 (fungsi belum ada di cache
+    // skema PostgREST) atau 42501 (izin kurang) harus terlihat.
+    const detail = [error.code, error.message, error.details, error.hint]
+      .filter(Boolean)
+      .join(" - ");
     throw new Error(
-      "Gagal. Pastikan supabase/schema.sql terbaru sudah dijalankan di Supabase SQL Editor.",
+      `Gagal (${fn}): ${detail || "error tidak dikenal"}. ` +
+        "Bila kodenya PGRST202, jalankan supabase/ai-fix.sql di SQL Editor lalu coba lagi.",
     );
   }
   if (data === false || data === null || data === -1) {
-    throw new Error("Sesi admin tidak sah atau data tidak ditemukan.");
+    throw new Error("Sesi admin tidak sah atau kedaluwarsa (misalnya setelah reset database). Logout lalu login lagi, lalu ulangi simpan.");
   }
   return data as T;
 }

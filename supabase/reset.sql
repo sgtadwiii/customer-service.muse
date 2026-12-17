@@ -904,3 +904,7 @@ grant execute on function public.cs_admin_ai_save(text,jsonb) to anon, authentic
 grant execute on function public.cs_admin_messages(text,text,text,integer) to anon, authenticated;
 grant execute on function public.cs_admin_photos(text,text,integer) to anon, authenticated;
 grant execute on function public.cs_admin_delete_message(text,uuid) to anon, authenticated;
+
+-- Muat ulang cache skema PostgREST agar fungsi/tabel baru
+-- langsung dikenali API (tanpa ini RPC bisa PGRST202).
+notify pgrst, 'reload schema';

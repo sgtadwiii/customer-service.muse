@@ -159,7 +159,7 @@ export default function AdminPage() {
           } else if (!cancelled) setAiRemote(true);
         }
       } catch {
-        if (!cancelled) setStatus("Gagal memuat AI dari Supabase. Jalankan ulang supabase/schema.sql terbaru, lalu muat ulang.");
+        if (!cancelled) setStatus("Gagal memuat AI dari Supabase. Jalankan supabase/ai-fix.sql di SQL Editor, lalu muat ulang halaman ini.");
       }
       void loadAdminTables();
     })();
@@ -212,7 +212,7 @@ export default function AdminPage() {
     if (message) setStatus(message);
     void saveAdminAiAccounts(next)
       .then(() => setAiRemote(true))
-      .catch(() => setStatus("Gagal menyimpan AI ke Supabase. Jalankan ulang supabase/schema.sql terbaru."));
+      .catch((error) => setStatus(error instanceof Error ? `Gagal menyimpan AI ke Supabase. ${error.message}` : "Gagal menyimpan AI ke Supabase."));
     return next;
   }
 
