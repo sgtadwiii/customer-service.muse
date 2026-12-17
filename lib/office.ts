@@ -121,6 +121,22 @@ export type OfficeMeetingDefaults = {
   participantUsernames: string[];
 };
 
+/**
+ * Kendali NPC kantor: peran NPC mana yang dikendalikan AI agent asli
+ * dan agent mana yang mengendalikannya, dipilih admin di /admin.
+ * Tidak semua NPC harus dikendalikan AI asli: sebagian NPC
+ * dikendalikan AI agent asli, sebagian lain NPC simulasi dengan
+ * perilaku otomatis. Entri tanpa aiUsername = peran itu dipaksa
+ * simulasi. Peran tanpa entri memakai pemetaan bawaan (AI utama
+ * menjadi CEO, AI aktif lain mengikuti divisinya, sisanya simulasi).
+ */
+export type OfficeNpcControl = {
+  /** Nama peran NPC, mis. "CEO", "Developer", "Designer". */
+  role: string;
+  /** Username AI pengendali; kosong = NPC simulasi. */
+  aiUsername: string;
+};
+
 export type OfficeLayout = {
   title: string;
   buildings: OfficeBuilding[];
@@ -130,6 +146,7 @@ export type OfficeLayout = {
   serviceRules: OfficeServiceRule[];
   meeting: OfficeMeetingDefaults;
   serviceDesk: OfficeServiceDesk;
+  npcControl: OfficeNpcControl[];
 };
 
 /** Kode room chat diskusi kantor (room biasa, dibuat otomatis). */
@@ -184,6 +201,7 @@ export const DEFAULT_OFFICE_LAYOUT: OfficeLayout = {
   ],
   placements: [],
   tasks: [],
+  npcControl: [],
   meeting: { topic: "", participantUsernames: [] },
   serviceDesk: { ...DEFAULT_SERVICE_DESK },
   serviceRules: [
@@ -378,6 +396,23 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
     clarify: cleanText(deskRaw.clarify, DEFAULT_SERVICE_DESK.clarify, 400),
   };
 
+  const npcControlRaw = Array.isArray(value.npcControl) ? value.npcControl : [];
+  const npcControl: OfficeNpcControl[] = [];
+  const npcRolesSeen = new Set<string>();
+  const npcAgentsSeen = new Set<string>();
+  npcControlRaw.slice(0, 32).forEach((item) => {
+    const entry = (item || {}) as Partial<OfficeNpcControl>;
+    const role = cleanText(entry.role, "", 40);
+    if (!role || npcRolesSeen.has(role)) return;
+    const aiUsername = String(entry.aiUsername ?? "")
+      .toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24);
+    // Satu AI mengendalikan satu NPC peran; entri ganda diabaikan.
+    if (aiUsername && npcAgentsSeen.has(aiUsername)) return;
+    npcRolesSeen.add(role);
+    if (aiUsername) npcAgentsSeen.add(aiUsername);
+    npcControl.push({ role, aiUsername });
+  });
+
   return {
     title: cleanText(value.title, DEFAULT_OFFICE_LAYOUT.title),
     buildings,
@@ -393,6 +428,7 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
           .map((rule) => ({ ...rule, keywords: [...rule.keywords] })),
     meeting,
     serviceDesk,
+    npcControl,
   };
 }
 

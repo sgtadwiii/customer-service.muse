@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import type { AiAccount } from "@/lib/ai-config";
 import { saveOfficeLayoutRemote } from "@/lib/admin-auth";
+import { NPC_ROLES } from "@/app/components/office3d/model";
 import {
   OFFICE_COLORS,
   OFFICE_TASK_STATUS_LABEL,
@@ -522,6 +523,63 @@ export default function OfficeAdmin({
           })}
         </div>
       )}
+
+      <h3>Kendali NPC kantor (AI asli vs simulasi)</h3>
+      <p className="hint">
+        Tidak semua NPC harus dikendalikan AI asli. Pilih NPC peran mana yang dikendalikan
+        AI agent asli dan agent mana yang mengendalikannya; NPC itu memakai nama, username,
+        peran, divisi, tugas, dan status agent aslinya, bisa ditag dan diinstruksikan.
+        Peran lain tetap NPC simulasi dengan rutinitas otomatis dan ditandai simulasi.
+        Bawaan (Otomatis): AI utama menjadi CEO, AI aktif lain mengikuti divisinya,
+        sisanya simulasi. Agent nonaktif tidak tampil di kantor.
+      </p>
+      <div className="office-admin-list">
+        {NPC_ROLES.map((roleDef) => {
+          const entry = layout.npcControl.find((item) => item.role === roleDef.role);
+          const value = !entry ? "__auto" : entry.aiUsername || "__sim";
+          const controller = accounts.find((account) => account.username === entry?.aiUsername);
+          return (
+            <div key={roleDef.role} className="office-admin-row">
+              <span className="office-admin-agent">
+                <strong>{roleDef.role}</strong>
+                <small>
+                  {value === "__sim"
+                    ? "NPC simulasi (rutinitas otomatis)"
+                    : controller
+                      ? `Dikendalikan ${controller.name} @${controller.username}${controller.isActive ? "" : " (nonaktif, NPC jadi simulasi)"}`
+                      : "Otomatis mengikuti AI aktif"}
+                </small>
+              </span>
+              <select
+                aria-label={`Pengendali NPC ${roleDef.role}`}
+                value={value}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  const rest = layout.npcControl.filter((item) => item.role !== roleDef.role);
+                  edit({
+                    ...layout,
+                    npcControl: next === "__auto"
+                      ? rest
+                      : [
+                          // Satu AI mengendalikan satu NPC: lepas dari peran lain.
+                          ...rest.filter((item) => !next || item.aiUsername !== next),
+                          { role: roleDef.role, aiUsername: next === "__sim" ? "" : next },
+                        ],
+                  });
+                }}
+              >
+                <option value="__auto">Otomatis (bawaan)</option>
+                <option value="__sim">Simulasi saja</option>
+                {accounts.map((account) => (
+                  <option key={account.id} value={account.username}>
+                    AI: {account.name} @{account.username}{account.isActive ? "" : " (nonaktif)"}
+                  </option>
+                ))}
+              </select>
+            </div>
+          );
+        })}
+      </div>
 
       <h3>Tugas AI agent (balon chat di atas kepala)</h3>
       <p className="hint">

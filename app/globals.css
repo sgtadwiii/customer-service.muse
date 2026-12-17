@@ -685,800 +685,260 @@ input::placeholder { color: var(--muted); }
 .ai-tag.off { opacity: 0.55; }
 .ai-tag.primary { background: rgba(124, 58, 237, 0.2); }
 
-/* ===== Kantor 3D AI agent (/kantor) =====
-   Lantai kantor isometrik orisinal: ruangan bersekat dinding rendah
-   + sekat kaca, karpet berwarna per divisi, meja berkomputer, sofa,
-   tanaman, pohon di luar. CSS 3D ringan (perspective + rotateX/
-   rotateY + preserve-3d), tanpa WebGL; seret untuk memutar. */
+/* ===== Kantor AI 3D (/kantor) =====
+   Dunia mini perusahaan virtual Three.js: kamera isometrik
+   ortografik, gedung cutaway, NPC AI agent bergerak. Overlay
+   modern gelap: dasbor atas, sidebar kiri daftar agent, panel
+   bawah log/instruksi CEO/diskusi/meeting/pelayanan. */
 .office-page { width: min(1180px, 100%); margin: 0 auto; padding: 18px 14px 40px; }
-.office-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: start; justify-content: space-between; }
-.office-head h1 { margin: 0; font-size: 1.6rem; }
-.office-head p { margin: 4px 0 0; color: var(--muted); }
-.office-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
-.office-loading { padding: 40px 0; text-align: center; }
-.office-viewport {
-  perspective: 1500px; overflow: hidden; border-radius: 20px;
-  border: 1px solid var(--border); cursor: grab; touch-action: pan-y;
-  background:
-    radial-gradient(ellipse 70% 42% at 50% 0%, rgba(83, 189, 235, 0.28), transparent 70%),
-    linear-gradient(180deg, #16283a 0%, var(--panel) 58%, #14532d 135%);
-  padding: 40px 12px 30px;
+.office-world-page {
+  width: 100%; max-width: none; margin: 0; padding: 0;
+  height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  background: #070b1a; color: #e2e8f0; overflow: hidden;
 }
-html[data-theme="light"] .office-viewport {
-  background:
-    radial-gradient(ellipse 70% 42% at 50% 0%, rgba(83, 189, 235, 0.35), transparent 70%),
-    linear-gradient(180deg, #bfe3f5 0%, #eef6fb 58%, #bbf7d0 135%);
+.office3d-dashboard {
+  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+  justify-content: space-between; padding: 10px 16px;
+  background: rgba(10, 15, 35, 0.92); border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  z-index: 5;
 }
-.office-viewport:active { cursor: grabbing; }
-.office-world { transform-style: preserve-3d; transition: transform 0.15s ease-out; }
-.office-buildings {
-  display: flex; flex-wrap: wrap; gap: 58px 76px;
-  justify-content: center; align-items: flex-end; transform-style: preserve-3d;
+.office3d-brand { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.office3d-logo {
+  width: 42px; height: 42px; display: grid; place-items: center; font-size: 1.35rem;
+  background: linear-gradient(145deg, #7c3aed, #2563eb); border-radius: 12px;
 }
-.office-building {
-  width: min(560px, 94vw); position: relative; transform-style: preserve-3d;
-  filter: drop-shadow(26px 30px 18px rgba(0, 0, 0, 0.35));
+.office3d-brand h1 { margin: 0; font-size: 1.12rem; line-height: 1.15; }
+.office3d-brand p { margin: 2px 0 0; font-size: 0.78rem; color: #94a3b8; }
+.office3d-stats { display: flex; gap: 8px; flex-wrap: wrap; }
+.office3d-stats > div {
+  min-width: 78px; text-align: center; padding: 5px 10px; border-radius: 12px;
+  background: rgba(30, 41, 59, 0.75); border: 1px solid rgba(148, 163, 184, 0.16);
 }
-/* Pohon di luar gedung: tajuk lingkaran bertumpuk + batang. */
-.office-tree { position: absolute; bottom: 6px; width: 44px; height: 96px; z-index: 3; pointer-events: none; }
-.office-tree.left { left: -34px; }
-.office-tree.right { right: -34px; transform: scale(0.85); }
-.office-tree::after {
-  content: ""; position: absolute; left: 50%; bottom: 0; width: 9px; height: 38px;
-  transform: translateX(-50%); border-radius: 4px;
-  background: linear-gradient(90deg, #7c5236, #a9744f);
+.office3d-stats strong { display: block; font-size: 1.05rem; line-height: 1.1; }
+.office3d-stats small { color: #94a3b8; font-size: 0.68rem; }
+.office3d-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.office3d-controls button, .office3d-home-link {
+  border: 1px solid rgba(148, 163, 184, 0.28); background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0; border-radius: 999px; padding: 7px 12px; font-size: 0.83rem;
+  text-decoration: none;
 }
-.office-tree i {
-  position: absolute; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #4ade80, #15803d 72%);
+.office3d-controls button:hover, .office3d-home-link:hover { background: #334155; }
+
+.office3d-main {
+  display: grid; grid-template-columns: 272px minmax(0, 1fr);
+  min-height: 0;
 }
-.office-tree i:nth-child(1) { width: 44px; height: 44px; left: 0; top: 0; }
-.office-tree i:nth-child(2) { width: 34px; height: 34px; left: -6px; top: 26px; }
-.office-tree i:nth-child(3) { width: 34px; height: 34px; right: -6px; top: 26px; }
-.office-roof {
-  height: 44px; margin: 0 -8px; display: grid; place-items: end center;
-  background: linear-gradient(180deg, #7c5cd6, #4c3485);
-  clip-path: polygon(6% 0, 94% 0, 100% 100%, 0 100%);
+.office3d-sidebar {
+  background: rgba(10, 15, 35, 0.94); border-right: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 12px; overflow-y: auto; min-height: 0;
 }
-.office-roof-sign {
-  background: rgba(0, 0, 0, 0.35); color: #fff; font-weight: 800;
-  border-radius: 8px 8px 0 0; padding: 3px 16px; letter-spacing: 0.04em;
+.office3d-sidebar h2 { margin: 2px 2px 10px; font-size: 0.95rem; }
+.office3d-agent-list { display: grid; gap: 6px; }
+.office3d-agent {
+  display: flex; gap: 10px; align-items: center; text-align: left; width: 100%;
+  padding: 8px; border-radius: 14px; color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.55); border: 1px solid transparent;
 }
-/* Lempeng lantai dengan ketebalan sisi bawah. */
-.office-floor {
-  position: relative; display: flex; gap: 8px; padding: 12px 10px 16px 40px;
-  background:
-    repeating-linear-gradient(90deg, rgba(127,127,127,0.07) 0 2px, transparent 2px 46px),
-    linear-gradient(180deg, #f3e9d7, #e7d9c2);
-  border: 1px solid rgba(0,0,0,0.18); border-top: 0;
-  box-shadow: inset 0 12px 16px -14px rgba(255,255,255,0.8), 0 10px 0 -2px #c9b48f;
-  color: #2b2118;
+.office3d-agent:hover { background: rgba(51, 65, 85, 0.8); }
+.office3d-agent.selected { border-color: #facc15; background: rgba(113, 63, 18, 0.35); }
+.office3d-avatar {
+  position: relative; flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%;
+  display: inline-grid; place-items: center; color: #fff; font-weight: 700; font-size: 0.8rem;
 }
-html[data-theme="dark"] .office-floor {
-  background:
-    repeating-linear-gradient(90deg, rgba(255,255,255,0.05) 0 2px, transparent 2px 46px),
-    linear-gradient(180deg, #3a3f4a, #2c3038);
-  box-shadow: inset 0 12px 16px -14px rgba(255,255,255,0.25), 0 10px 0 -2px #1d2026;
-  color: var(--text);
+.office3d-avatar i {
+  position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px;
+  border-radius: 50%; border: 2px solid #0a0f23;
 }
-.office-floor-label {
-  position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
-  font-weight: 800; opacity: 0.55; font-size: 0.8rem;
-  writing-mode: vertical-rl; letter-spacing: 0.14em;
+.office3d-agent-meta { display: grid; gap: 1px; min-width: 0; }
+.office3d-agent-meta strong {
+  font-size: 0.88rem; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
 }
-.office-rooms { flex: 1; display: flex; flex-wrap: wrap; gap: 10px; }
-/* Ruangan bersekat dinding rendah: dinding belakang + sisi miring. */
-.office-room {
-  --division: #00a884;
-  position: relative; flex: 1 1 168px; min-height: 196px;
-  border-radius: 6px 6px 12px 12px; padding: 26px 8px 10px;
-  background: linear-gradient(180deg, rgba(255,255,255,0.35), transparent 42%);
-  border: 1px solid rgba(0,0,0,0.14);
-  box-shadow:
-    inset 0 14px 0 -4px color-mix(in srgb, var(--division) 34%, #fff),
-    inset 12px 0 0 -6px rgba(0,0,0,0.10),
-    inset -12px 0 0 -6px rgba(0,0,0,0.06),
-    0 6px 10px -8px rgba(0,0,0,0.5);
+.office3d-agent-meta small { color: #94a3b8; font-size: 0.74rem; }
+.office3d-agent-task {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 178px;
 }
-html[data-theme="dark"] .office-room {
-  background: linear-gradient(180deg, rgba(255,255,255,0.08), transparent 42%);
-  border-color: rgba(255,255,255,0.14);
-  box-shadow:
-    inset 0 14px 0 -4px color-mix(in srgb, var(--division) 42%, #222),
-    inset 12px 0 0 -6px rgba(255,255,255,0.06),
-    inset -12px 0 0 -6px rgba(0,0,0,0.25),
-    0 6px 10px -8px rgba(0,0,0,0.7);
+.badge-real, .badge-sim {
+  font-style: normal; font-size: 0.62rem; font-weight: 700; border-radius: 999px;
+  padding: 1px 7px; letter-spacing: 0.02em;
 }
-.office-room.empty-floor { display: grid; place-items: center; min-height: 72px; padding-top: 10px; }
-/* Karpet berwarna divisi di lantai ruangan. */
-.office-carpet {
-  position: absolute; left: 8%; right: 8%; bottom: 12px; height: 64px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center,
-    color-mix(in srgb, var(--division) 55%, transparent),
-    color-mix(in srgb, var(--division) 30%, transparent) 62%, transparent 74%);
-  transform: rotateX(58deg); pointer-events: none;
+.badge-real { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+.badge-sim { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+.office3d-side-hint { color: #94a3b8; font-size: 0.76rem; line-height: 1.45; }
+
+.office3d-viewport { position: relative; min-height: 0; min-width: 0; background: #070b1a; }
+.office3d-stage { position: absolute; inset: 0; overflow: hidden; }
+.office3d-canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+.office3d-canvas:active { cursor: grabbing; }
+.office3d-fallback { padding: 40px 20px; text-align: center; color: #cbd5e1; }
+.office3d-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.office3d-room-label {
+  position: absolute; left: 0; top: 0; white-space: nowrap;
+  font-size: 0.66rem; font-weight: 700; letter-spacing: 0.04em; color: #e2e8f0;
+  background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148, 163, 184, 0.25);
+  padding: 2px 8px; border-radius: 999px; will-change: transform, opacity;
 }
-/* Sekat kaca di sisi ruangan. */
-.office-glass {
-  position: absolute; right: 5px; top: 30px; width: 34px; height: 74px;
-  border-radius: 4px; pointer-events: none;
-  background: linear-gradient(115deg, rgba(186,230,253,0.55), rgba(186,230,253,0.12) 55%, rgba(186,230,253,0.4));
-  border: 1px solid rgba(125,211,252,0.65);
-  transform: skewY(-7deg);
+.office3d-npc-label {
+  position: absolute; left: 0; top: 0; display: grid; justify-items: center; gap: 2px;
+  will-change: transform, opacity; text-align: center;
 }
-/* Sofa sudut ruangan. */
-.office-sofa {
-  position: absolute; left: 7px; bottom: 9px; width: 52px; height: 20px;
-  border-radius: 7px 7px 5px 5px; pointer-events: none;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--division) 65%, #fff), var(--division));
-  box-shadow: 0 4px 0 rgba(0,0,0,0.22);
+.office3d-bubble {
+  max-width: 190px; font-size: 0.7rem; line-height: 1.3; color: #0f172a;
+  background: #f8fafc; border-radius: 12px; padding: 5px 9px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); position: relative;
 }
-.office-sofa::before {
-  content: ""; position: absolute; left: 3px; right: 3px; top: -11px; height: 14px;
-  border-radius: 7px 7px 3px 3px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--division) 45%, #fff), color-mix(in srgb, var(--division) 75%, #000));
-}
-.office-sofa i {
-  position: absolute; top: 3px; width: 20px; height: 13px; border-radius: 4px;
-  background: rgba(255,255,255,0.4);
-}
-.office-sofa i:first-child { left: 4px; }
-.office-sofa i:last-child { right: 4px; }
-/* Tanaman pot di sudut ruangan. */
-.office-plant { position: absolute; right: 9px; bottom: 8px; width: 26px; height: 40px; pointer-events: none; }
-.office-plant::after {
-  content: ""; position: absolute; left: 50%; bottom: 0; width: 16px; height: 13px;
-  transform: translateX(-50%);
-  background: linear-gradient(180deg, #c2703d, #96502a);
-  clip-path: polygon(0 0, 100% 0, 82% 100%, 18% 100%);
-}
-.office-plant i { position: absolute; border-radius: 50% 50% 50% 4px; background: radial-gradient(circle at 35% 30%, #4ade80, #166534); }
-.office-plant i:nth-child(1) { width: 15px; height: 22px; left: 5px; top: 0; transform: rotate(-8deg); }
-.office-plant i:nth-child(2) { width: 13px; height: 19px; left: 0; top: 7px; transform: rotate(-34deg); }
-.office-plant i:nth-child(3) { width: 13px; height: 19px; right: 0; top: 7px; transform: rotate(30deg); }
-.office-room-head {
-  position: relative; z-index: 2; width: 100%;
-  display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline;
-  background: none; border: 0; padding: 2px; color: inherit; text-align: left;
-}
-.office-room-name { font-weight: 800; font-size: 0.86rem; }
-.office-room-head small { opacity: 0.65; font-size: 0.72rem; }
-.office-room-agents {
-  position: relative; z-index: 2;
-  display: flex; flex-wrap: wrap; gap: 2px; justify-content: center; padding-top: 2px;
-}
-.office-empty-desk { display: grid; justify-items: center; gap: 2px; padding: 34px 0 6px; opacity: 0.75; }
-.office-empty-desk small { font-size: 0.68rem; opacity: 0.7; }
-.office-entrance {
-  text-align: center; font-weight: 700; color: var(--muted); padding: 8px; margin-top: 10px;
-  background: var(--panel); border: 1px solid var(--border);
-  border-radius: 0 0 14px 14px;
-}
-.office-lobby {
-  max-width: 760px; margin: 34px auto 0; padding: 14px 16px; text-align: center;
-  border: 2px dashed var(--border); border-radius: 16px; background: var(--panel);
-}
-.office-lobby h2 { margin: 0 0 8px; font-size: 1rem; }
-.office-lobby-agents { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
-.office-ground {
-  height: 34px; margin: 20px auto 0; width: min(920px, 96%);
-  background: radial-gradient(ellipse at center, rgba(34,197,94,0.45), transparent 70%);
-  transform: rotateX(68deg);
-}
-/* Karyawan AI: balon chat, label nama, figur duduk, meja komputer. */
-.office-agent {
-  display: grid; justify-items: center; gap: 2px; padding: 4px 5px;
-  background: none; border: 0; border-radius: 12px; color: inherit;
-  max-width: 148px;
-}
-.office-agent:hover, .office-agent:focus-visible { background: rgba(127, 127, 127, 0.16); }
-.office-bubble {
-  position: relative; z-index: 4; max-width: 138px;
-  background: #fff; color: #17202a; font-size: 0.68rem; font-weight: 650;
-  line-height: 1.3; text-align: center; overflow-wrap: anywhere;
-  border-radius: 10px; padding: 5px 8px;
-  box-shadow: 0 3px 8px rgba(0,0,0,0.28);
-  animation: officeBubbleIn 0.35s ease-out;
-}
-.office-bubble::after {
+.office3d-bubble::after {
   content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px;
-  background: #fff; transform: translateX(-50%) rotate(45deg);
-  box-shadow: 2px 2px 3px rgba(0,0,0,0.14);
+  background: #f8fafc; transform: translateX(-50%) rotate(45deg);
 }
-@keyframes officeBubbleIn { from { opacity: 0; transform: translateY(4px) scale(0.94); } to { opacity: 1; transform: none; } }
-.office-name-label {
-  z-index: 4; display: inline-flex; align-items: center; gap: 5px;
-  background: rgba(10, 14, 20, 0.82); color: #fff;
-  font-size: 0.68rem; font-weight: 800; line-height: 1;
-  border-radius: 999px; padding: 4px 9px; margin-top: 7px;
-  max-width: 138px; overflow-wrap: anywhere;
+.office3d-name {
+  display: inline-flex; gap: 5px; align-items: center; white-space: nowrap;
+  font-size: 0.72rem; color: #f8fafc; background: rgba(2, 6, 23, 0.78);
+  padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(148, 163, 184, 0.3);
 }
-.office-agent-dot {
-  flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b;
+.office3d-name small { color: #94a3b8; font-size: 0.64rem; }
+.office3d-npc-label.sim .office3d-name { opacity: 0.82; border-style: dashed; }
+.office3d-npc-label.selected .office3d-name { border-color: #facc15; color: #fde68a; }
+.office3d-status-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; flex: 0 0 auto;
 }
-.office-agent-dot.working { background: #25d366; }
-.office-agent-figure { position: relative; width: 84px; height: 92px; display: block; margin-top: 3px; }
-.office-chair {
-  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-  width: 40px; height: 46px; border-radius: 12px 12px 8px 8px;
-  background: linear-gradient(180deg, #475569, #1e293b);
-  box-shadow: inset 0 0 0 3px rgba(255,255,255,0.12);
+.office3d-role {
+  font-size: 0.62rem; color: #cbd5e1; background: rgba(2, 6, 23, 0.6);
+  padding: 1px 7px; border-radius: 999px; white-space: nowrap;
 }
-.office-chair::after {
-  content: ""; position: absolute; left: 50%; bottom: -13px; width: 6px; height: 13px;
-  transform: translateX(-50%); background: #334155;
+.office3d-meeting-banner {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4;
+  background: rgba(6, 78, 59, 0.92); color: #d1fae5; border: 1px solid #34d399;
+  padding: 7px 14px; border-radius: 999px; font-size: 0.83rem; max-width: 92%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.office-agent-head {
-  position: absolute; left: 50%; top: 2px; transform: translateX(-50%); z-index: 2;
-  width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
-  color: #fff; font-weight: 800; font-size: 0.78rem;
-  border: 2px solid rgba(255, 255, 255, 0.8);
-  box-shadow: inset 0 -9px 0 rgba(0,0,0,0.22);
-  animation: officeBob 2.6s ease-in-out infinite;
+.office3d-info {
+  position: absolute; left: 14px; bottom: 14px; z-index: 4; width: min(380px, calc(100% - 28px));
+  max-height: calc(100% - 28px); overflow-y: auto;
+  background: rgba(10, 15, 35, 0.94); border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 18px; padding: 14px 16px; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
 }
-.office-agent.working .office-agent-head { animation-duration: 1.1s; }
-.office-agent-body {
-  position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); z-index: 1;
-  width: 44px; height: 34px; border-radius: 16px 16px 8px 8px; opacity: 0.95;
-  animation: officeSway 3.4s ease-in-out infinite;
+.office3d-info h2 {
+  margin: 0 28px 6px 0; font-size: 1.02rem; display: flex; gap: 8px;
+  align-items: center; flex-wrap: wrap;
 }
-.office-agent.working .office-agent-body { animation-duration: 1.4s; }
-.office-agent-arm {
-  position: absolute; bottom: 27px; z-index: 3; width: 22px; height: 9px;
-  border-radius: 999px; opacity: 0.95;
+.office3d-info p { margin: 4px 0; font-size: 0.83rem; color: #cbd5e1; line-height: 1.45; }
+.office3d-info-close {
+  position: absolute; top: 8px; right: 10px; border: 0; background: transparent;
+  color: #94a3b8; font-size: 1rem;
 }
-.office-agent-arm.left { left: 8px; transform: rotate(24deg); transform-origin: right center; }
-.office-agent-arm.right { right: 8px; transform: rotate(-24deg); transform-origin: left center; }
-.office-agent.working .office-agent-arm.left { animation: officeTypeL 0.55s ease-in-out infinite; }
-.office-agent.working .office-agent-arm.right { animation: officeTypeR 0.55s ease-in-out infinite reverse; }
-@keyframes officeBob { 0%, 100% { transform: translateX(-50%) translateY(0); } 50% { transform: translateX(-50%) translateY(-3px); } }
-@keyframes officeSway { 0%, 100% { transform: translateX(-50%) rotate(-1.6deg); } 50% { transform: translateX(-50%) rotate(1.6deg); } }
-@keyframes officeTypeL { 0%, 100% { transform: rotate(24deg); } 50% { transform: rotate(13deg); } }
-@keyframes officeTypeR { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(-13deg); } }
-/* Meja kerja + monitor + keyboard. */
-.office-desk { position: absolute; left: 0; right: 0; bottom: 0; height: 58px; display: block; }
-.office-empty-desk .office-desk { position: relative; width: 84px; }
-.office-desk-top {
-  position: absolute; left: 0; right: 0; bottom: 14px; height: 12px; z-index: 2;
-  background: linear-gradient(180deg, #d9a066, #b07a45);
-  clip-path: polygon(4% 0, 96% 0, 100% 100%, 0 100%);
-  box-shadow: 0 3px 0 rgba(0,0,0,0.25);
+.office3d-status-dot-inline {
+  display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px;
 }
-.office-desk-leg { position: absolute; bottom: 0; width: 6px; height: 16px; background: #7c5236; }
-.office-desk-leg.left { left: 7px; }
-.office-desk-leg.right { right: 7px; }
-.office-monitor { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1; display: grid; justify-items: center; }
-.office-screen {
-  width: 40px; height: 27px; border-radius: 4px; padding: 4px 5px;
-  display: grid; align-content: start; gap: 3px;
-  background: linear-gradient(160deg, #0ea5e9, #1d4ed8);
-  border: 3px solid #111827;
-  box-shadow: 0 0 12px rgba(56,189,248,0.55);
+.office3d-info-tasks, .office3d-info-history ul {
+  margin: 6px 0; padding-left: 18px; font-size: 0.8rem; color: #cbd5e1; line-height: 1.5;
 }
-.office-desk.empty .office-screen { background: linear-gradient(160deg, #334155, #0f172a); box-shadow: none; }
-.office-screen i { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.85); }
-.office-screen i:nth-child(1) { width: 78%; }
-.office-screen i:nth-child(2) { width: 55%; }
-.office-screen i:nth-child(3) { width: 66%; }
-.office-agent.working .office-screen i { animation: officeCode 1.2s ease-in-out infinite; }
-.office-agent.working .office-screen i:nth-child(2) { animation-delay: 0.2s; }
-.office-agent.working .office-screen i:nth-child(3) { animation-delay: 0.4s; }
-@keyframes officeCode { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
-.office-monitor-stand { width: 6px; height: 7px; background: #111827; }
-.office-keyboard {
-  position: absolute; left: 50%; bottom: 17px; transform: translateX(-50%) rotateX(38deg); z-index: 3;
-  width: 34px; height: 9px; border-radius: 3px;
-  background: repeating-linear-gradient(90deg, #e2e8f0 0 4px, #94a3b8 4px 5px);
-  border: 1px solid #64748b;
+.office3d-info-history summary { cursor: pointer; font-size: 0.8rem; color: #94a3b8; }
+.office3d-info-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.office3d-info-actions button, .office3d-direct button {
+  border: 1px solid rgba(148, 163, 184, 0.35); background: #1e293b; color: #e2e8f0;
+  border-radius: 999px; padding: 7px 13px; font-size: 0.83rem;
 }
-.office-agent-plate { display: grid; justify-items: center; max-width: 120px; line-height: 1.25; }
-.office-agent-plate small { opacity: 0.72; font-size: 0.68rem; overflow-wrap: anywhere; }
-.office-agent-plate .office-agent-status.working { color: #16a34a; font-weight: 800; opacity: 1; }
-.office-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.office-legend-chip {
-  display: inline-flex; gap: 7px; align-items: center; padding: 6px 12px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
-  font-size: 0.86rem; font-weight: 600;
-}
-.office-legend-chip i { width: 12px; height: 12px; border-radius: 4px; }
-.office-info { position: relative; margin-top: 16px; padding: 16px 18px; }
-.office-info h2 { margin: 0 28px 6px 0; font-size: 1.2rem; }
-.office-info p { margin: 4px 0; color: var(--muted); line-height: 1.55; }
-.office-info-username { color: var(--ai); }
-.office-info-close {
-  position: absolute; right: 10px; top: 10px; border: 0; background: none;
-  color: var(--muted); font-size: 1rem; padding: 6px;
-}
-.office-info-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-.office-info-tasks-title { margin: 14px 0 6px; font-size: 0.98rem; }
-.office-tag-btn { text-decoration: none; display: inline-flex; align-items: center; }
-.office-task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.office-task {
-  display: grid; gap: 2px; padding: 9px 12px; border-radius: 12px;
-  border: 1px solid var(--border); background: var(--panel-soft); line-height: 1.45;
-}
-.office-task span { color: var(--muted); font-size: 0.9rem; }
-.office-task .office-task-need { color: #d97706; font-weight: 700; }
-.office-task.doing { border-left: 5px solid #25d366; }
-.office-task.waiting { border-left: 5px solid #f59e0b; }
-.office-task.todo { border-left: 5px solid #53bdeb; }
-.office-task.done { border-left: 5px solid #94a3b8; opacity: 0.75; }
-.office-tip { margin-top: 16px; }
-@media (max-width: 560px) {
-  .office-tree { display: none; }
-  .office-room { flex-basis: 148px; }
-  .office-bubble { max-width: 116px; font-size: 0.64rem; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .office-agent-head, .office-agent-body, .office-agent-arm,
-  .office-screen i, .office-bubble { animation: none !important; }
-  .office-world { transition: none; }
+.office3d-direct { display: flex; gap: 6px; margin-top: 10px; }
+.office3d-direct input {
+  flex: 1; min-width: 0; background: #0f172a; border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px; padding: 8px 13px; color: #e2e8f0;
 }
 
-/* Editor Kantor 3D di /admin */
-.office-admin h3 { margin: 20px 0 8px; }
-.office-admin-title { display: grid; gap: 6px; font-weight: 700; max-width: 420px; }
-.office-admin input, .office-admin select, .office-admin textarea {
-  background: var(--panel-soft); border: 1px solid var(--border);
-  border-radius: 10px; padding: 9px 12px; min-width: 0; color: inherit;
-  font: inherit;
+.office3d-bottom {
+  background: rgba(10, 15, 35, 0.96); border-top: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 8px 16px 12px; max-height: 34dvh; overflow-y: auto; z-index: 5;
 }
-.office-admin-list { display: grid; gap: 8px; margin: 8px 0 12px; }
-.office-admin-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.office-admin-row > input, .office-admin-row > select { flex: 1 1 150px; }
-.office-admin-icon { flex: 0 0 64px !important; text-align: center; }
-.office-admin-row input[type="color"] { flex: 0 0 56px; padding: 4px; height: 40px; }
-.office-admin-building {
-  border: 1px solid var(--border); border-radius: 14px; padding: 12px;
-  margin: 10px 0; display: grid; gap: 4px; background: var(--bg);
+.office3d-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.office3d-tabs button {
+  border: 1px solid rgba(148, 163, 184, 0.28); background: rgba(30, 41, 59, 0.7);
+  color: #cbd5e1; border-radius: 999px; padding: 6px 13px; font-size: 0.83rem;
 }
-.office-admin-floors { display: inline-flex; gap: 8px; align-items: center; font-weight: 700; }
-.office-admin-floors input { width: 76px; }
-.office-admin-agent { flex: 1 1 170px; display: grid; }
-.office-admin-agent small { color: var(--muted); }
-/* Editor tugas AI agent di /admin */
-.office-admin-tasks {
-  border: 1px solid var(--border); border-radius: 14px; padding: 12px;
-  margin: 10px 0; display: grid; gap: 8px; background: var(--bg);
+.office3d-tabs button.active { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+.office3d-log { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.office3d-log li {
+  display: flex; gap: 9px; align-items: baseline; font-size: 0.83rem; color: #cbd5e1;
+  padding: 3px 2px; border-bottom: 1px solid rgba(148, 163, 184, 0.08);
 }
-.office-admin-tasks h4 { margin: 0; }
-.office-admin-task {
-  display: grid; gap: 8px; padding: 10px; border-radius: 12px;
-  border: 1px solid var(--border); background: var(--panel);
+.office3d-log li span:nth-child(2) { flex: 1; min-width: 0; }
+.office3d-log time { color: #64748b; font-size: 0.74rem; }
+.office3d-panel { font-size: 0.88rem; color: #cbd5e1; line-height: 1.5; }
+.office3d-panel p { margin: 4px 0 8px; }
+.office3d-panel-hint { color: #94a3b8; font-size: 0.82rem; }
+.office3d-form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.office3d-form-row input {
+  flex: 1; min-width: 220px; background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 999px;
+  padding: 9px 15px; color: #e2e8f0;
 }
-.office-admin-task textarea { resize: vertical; min-height: 40px; }
-.office-admin-task .office-admin-row > select { flex: 1 1 190px; }
+.office3d-plan { margin: 8px 0 0; padding-left: 20px; line-height: 1.55; }
 
-/* Kantor pelayanan: form permintaan, tahap alur, jawaban petugas */
-.office-service { padding: 14px 16px; margin-bottom: 14px; }
-.office-service h2 { margin: 0 0 4px; font-size: 1.08rem; }
-.office-service p { margin: 0 0 10px; color: var(--muted); line-height: 1.5; }
-.office-service-form { display: flex; flex-wrap: wrap; gap: 8px; }
-.office-service-form input {
-  flex: 1 1 260px; min-width: 0; padding: 11px 13px; border-radius: 12px;
-  border: 1px solid var(--border); background: var(--panel-soft); color: inherit; font: inherit;
-}
-.office-service-stages { margin: 12px 0 0; padding-left: 22px; display: grid; gap: 5px; line-height: 1.5; }
-.office-service-answer {
-  margin-top: 12px; padding: 11px 13px; border-radius: 12px;
-  border: 1px solid var(--border); border-left: 5px solid #25d366;
-  background: var(--panel-soft); line-height: 1.55; white-space: pre-wrap;
-}
-.office-service-answer p { margin: 4px 0 0; color: inherit; }
-.office-agent-plate .office-merangkap { color: #d97706; font-weight: 800; opacity: 1; }
-
-/* ============================================================
-   Kantor AI 3D layout terang (referensi pengguna, orisinal):
-   panel kiri potongan gedung + kartu deskripsi, tengah denah
-   lantai isometrik terang dengan NPC AI hidup, panel kanan Log
-   kantor + meeting + diskusi + pelayanan, bilah bawah rutinitas.
-   Halaman kantor selalu terang, tidak mengikuti tema chat.
-   ============================================================ */
-.office-light {
-  width: 100%; max-width: 1720px; margin: 0 auto;
-  padding: 14px clamp(10px, 2vw, 24px) 96px;
-  background:
-    radial-gradient(ellipse 55% 30% at 72% -4%, rgba(125, 211, 252, 0.35), transparent 70%),
-    radial-gradient(ellipse 40% 26% at 6% 0%, rgba(167, 243, 208, 0.5), transparent 70%),
-    #eef2f0;
-  color: #1c2b26; min-height: 100vh;
-  --office-card: #ffffff;
-  --office-line: #dde5e0;
-  --office-muted: #64756d;
-  --office-accent: #0f766e;
-}
-.office-topbar {
-  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
-  background: var(--office-card); border: 1px solid var(--office-line);
-  border-radius: 18px; padding: 10px 16px; margin-bottom: 14px;
-  box-shadow: 0 6px 24px rgba(28, 43, 38, 0.06);
-}
-.office-brand { display: flex; gap: 12px; align-items: center; min-width: 0; }
-.office-brand-mark {
-  width: 44px; height: 44px; display: grid; place-items: center; font-size: 1.4rem;
-  background: linear-gradient(150deg, #ccfbf1, #a7f3d0); border-radius: 13px;
-}
-.office-brand h1 { margin: 0; font-size: 1.25rem; line-height: 1.15; }
-.office-brand p { margin: 2px 0 0; color: var(--office-muted); font-size: 0.85rem; }
-.office-search { position: relative; flex: 1 1 220px; max-width: 420px; }
-.office-search input {
-  width: 100%; padding: 10px 14px; border-radius: 999px; font: inherit;
-  border: 1px solid var(--office-line); background: #f6f9f7; color: inherit;
-}
-.office-search-results {
-  position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 6px);
-  background: #fff; border: 1px solid var(--office-line); border-radius: 14px;
-  box-shadow: 0 16px 40px rgba(28, 43, 38, 0.16); padding: 6px; display: grid; gap: 2px;
-}
-.office-search-results button {
-  display: flex; gap: 9px; align-items: center; text-align: left; font: inherit;
-  background: none; border: 0; border-radius: 10px; padding: 8px; cursor: pointer; color: inherit;
-}
-.office-search-results button:hover { background: #f0fdf9; }
-.office-search-results button > span {
-  width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-  color: #fff; font-weight: 800; font-size: 0.72rem; flex: 0 0 auto;
-}
-.office-search-results small { color: var(--office-muted); }
-.office-topbar-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
-.office-live-pill {
-  display: inline-flex; gap: 7px; align-items: center; font-weight: 700; font-size: 0.86rem;
-  background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0;
-  padding: 7px 12px; border-radius: 999px;
-}
-.office-live-pill i { width: 8px; height: 8px; border-radius: 50%; background: #10b981; animation: officePulse 1.6s infinite; }
-@keyframes officePulse { 50% { opacity: 0.35; } }
-.office-top-link {
-  text-decoration: none; color: var(--office-accent); font-weight: 700; font-size: 0.9rem;
-  border: 1px solid var(--office-line); padding: 8px 13px; border-radius: 999px; background: #fff;
-}
-.office-top-link.strong { background: #0f172a; color: #fff; border-color: #0f172a; }
-
-.office-layout {
-  display: grid; gap: 14px; align-items: start;
-  grid-template-columns: 292px minmax(0, 1fr) 348px;
-}
-.office-card, .office-light .office-panel, .office-light .office-info {
-  background: var(--office-card); border: 1px solid var(--office-line);
-  border-radius: 18px; padding: 16px;
-  box-shadow: 0 6px 24px rgba(28, 43, 38, 0.05);
-}
-.office-left { display: grid; gap: 14px; position: sticky; top: 14px; }
-.office-building-slice h2, .office-log h2 { margin: 0 0 12px; font-size: 1.02rem; }
-.office-slice-list { display: grid; gap: 7px; }
-.office-slice {
-  display: flex; gap: 12px; align-items: center; text-align: left; font: inherit;
-  background: #f8faf9; border: 1px solid var(--office-line); border-radius: 14px;
-  padding: 9px 11px; cursor: pointer; color: inherit;
-}
-.office-slice:hover { border-color: #99d5c8; }
-.office-slice.active { background: #ecfdf5; border-color: #34d399; box-shadow: inset 3px 0 0 #10b981; }
-.office-slice-meta { display: grid; gap: 1px; }
-.office-slice-meta small { color: var(--office-muted); }
-.office-slice-slab {
-  position: relative; width: 58px; height: 34px; flex: 0 0 auto;
-  transform: rotateX(52deg) rotateZ(-38deg); transform-style: preserve-3d;
-  border-radius: 5px; box-shadow: 7px 9px 0 -3px rgba(28, 43, 38, 0.22);
-}
-.office-slice-slab i { position: absolute; border-radius: 2px; background: rgba(255,255,255,0.75); }
-.office-slice-slab i:nth-child(1) { width: 16px; height: 10px; left: 6px; top: 6px; }
-.office-slice-slab i:nth-child(2) { width: 12px; height: 9px; right: 7px; top: 5px; }
-.office-slice-slab i:nth-child(3) { width: 20px; height: 8px; left: 16px; bottom: 5px; }
-.slab-rooftop { background: linear-gradient(140deg, #bae6fd, #7dd3fc); }
-.slab-kerja { background: linear-gradient(140deg, #fde68a, #fbbf24); }
-.slab-dapur { background: linear-gradient(140deg, #fed7aa, #fb923c); }
-.slab-musholla { background: linear-gradient(140deg, #bbf7d0, #34d399); }
-.slab-parkir { background: linear-gradient(140deg, #a7f3d0, #22c55e); }
-.office-whole-btn {
-  width: 100%; margin-top: 12px; padding: 12px; border-radius: 13px; cursor: pointer;
-  background: #0f172a; color: #fff; border: 0; font: inherit; font-weight: 800;
-}
-.office-whole-btn:hover { background: #1e293b; }
-.office-slice-buildings { margin: 10px 0 0; color: var(--office-muted); font-size: 0.83rem; line-height: 1.5; }
-
-.office-desc-eyebrow { margin: 0; color: var(--office-muted); font-size: 0.8rem; font-weight: 700; letter-spacing: 0.04em; }
-.office-desc h2 { margin: 4px 0 8px; font-size: 1.45rem; line-height: 1.2; }
-.office-desc > p { color: #42544c; line-height: 1.6; margin: 0 0 12px; font-size: 0.94rem; }
-.office-division-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
-.office-division-chips button {
-  display: inline-flex; gap: 7px; align-items: center; font: inherit; font-size: 0.86rem;
-  font-weight: 700; cursor: pointer; color: inherit;
-  background: #f8faf9; border: 1px solid var(--office-line); border-radius: 999px; padding: 7px 11px;
-}
-.office-division-chips button i { width: 11px; height: 11px; border-radius: 4px; }
-.office-division-chips button.active { border-color: var(--division); box-shadow: 0 0 0 2px color-mix(in srgb, var(--division) 35%, transparent); }
-.office-team-mini { display: grid; gap: 4px; border-top: 1px dashed var(--office-line); padding-top: 12px; }
-.office-team-mini > button {
-  display: flex; gap: 10px; align-items: center; text-align: left; font: inherit;
-  background: none; border: 0; border-radius: 12px; padding: 7px 8px; cursor: pointer; color: inherit;
-}
-.office-team-mini > button:hover, .office-team-mini > button.selected { background: #f0fdf9; }
-.office-team-mini > button > span:last-child { display: grid; min-width: 0; }
-.office-team-mini small { color: var(--office-muted); overflow-wrap: anywhere; }
-.office-team-avatar {
-  position: relative; width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto;
-  display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 0.78rem;
-}
-.office-team-avatar .office-agent-dot { position: absolute; right: -1px; bottom: -1px; border: 2px solid #fff; }
-.office-team-empty { color: var(--office-muted); margin: 0; }
-
-/* Denah tengah */
-.office-stage { min-width: 0; }
-.office-stage-bar {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
-  background: var(--office-card); border: 1px solid var(--office-line); border-radius: 14px;
-  padding: 9px 13px; margin-bottom: 10px; font-size: 0.9rem; color: #42544c;
-}
-.office-stage-controls { display: inline-flex; gap: 6px; }
-.office-light .office-viewport {
-  background:
-    radial-gradient(ellipse 72% 40% at 50% 0%, rgba(186, 230, 253, 0.75), transparent 72%),
-    linear-gradient(180deg, #e0f2fe 0%, #f3f7f2 46%, #d9ecd9 100%);
-  border-color: var(--office-line); padding: 64px 14px 34px;
-}
-.office-floorplan { display: grid; gap: 16px; transform-style: preserve-3d; }
-.office-work-area {
-  display: grid; gap: 16px; border-radius: 22px; padding: 4px;
-  transition: box-shadow 0.25s ease;
-}
-.office-work-area.focused { box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.45); }
-.office-light .office-wing {
-  background: linear-gradient(180deg, #fffdf7, #f7f1e3);
-  border: 1px solid #e5dcc4; border-radius: 20px; padding: 14px;
-  box-shadow: 14px 18px 0 -8px rgba(146, 118, 70, 0.28), 0 18px 34px rgba(28, 43, 38, 0.10);
-}
-.office-wing-head {
-  display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 11px;
-}
-.office-wing-head strong { font-size: 1.02rem; }
-.office-wing-head small { color: var(--office-muted); }
-.office-light .office-rooms { display: grid; grid-template-columns: repeat(auto-fit, minmax(228px, 1fr)); gap: 12px; }
-.office-light .office-room, html[data-theme="dark"] .office-light .office-room {
-  position: relative; overflow: visible; min-height: 196px;
-  background:
-    repeating-linear-gradient(90deg, rgba(120, 90, 40, 0.05) 0 2px, transparent 2px 42px),
-    linear-gradient(180deg, #fffaf0, #f6ecd9);
-  border: 2px solid color-mix(in srgb, var(--division) 45%, #e5dcc4);
-  border-radius: 16px; padding: 10px 10px 14px; color: #2b2118;
-  box-shadow: inset 0 -14px 22px -16px rgba(146, 118, 70, 0.55);
-  transition: opacity 0.25s ease, box-shadow 0.25s ease;
-}
-.office-light .office-room.dimmed { opacity: 0.45; }
-.office-light .office-room.division-focused { box-shadow: 0 0 0 3px color-mix(in srgb, var(--division) 55%, transparent); }
-.office-light .office-room.meeting-live { border-color: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35); }
-.office-light .office-carpet {
-  background: color-mix(in srgb, var(--division) 26%, #fff7e6);
-  border: 1px dashed color-mix(in srgb, var(--division) 55%, transparent);
-}
-.office-light .office-room-head {
-  position: relative; z-index: 4; display: flex; flex-wrap: wrap; gap: 3px 8px;
-  align-items: baseline; background: rgba(255,255,255,0.82); color: inherit;
-  border: 1px solid rgba(146, 118, 70, 0.25); border-radius: 999px;
-  padding: 4px 11px; cursor: pointer; font: inherit;
-}
-.office-light .office-room-agents {
-  position: relative; z-index: 3; display: flex; flex-wrap: wrap;
-  gap: 4px 2px; justify-content: center; align-items: flex-end;
-  padding-top: 40px; min-height: 132px;
-}
-.office-light .office-lobby-agents { padding-top: 40px; }
-.office-light .office-empty-desk { padding: 8px 0 2px; opacity: 0.62; }
-.office-light .office-empty-desk.meeting-hint { padding: 34px 0 10px; color: var(--office-muted); }
-
-/* Zona rooftop / dapur / musholla / parkir */
-.office-zone {
-  position: relative; border-radius: 20px; padding: 13px 14px 16px;
-  border: 1px solid var(--office-line); overflow: visible;
-  box-shadow: 12px 16px 0 -8px rgba(28, 43, 38, 0.16);
-  transition: box-shadow 0.25s ease;
-}
-.office-zone.focused { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.5), 12px 16px 0 -8px rgba(28,43,38,0.16); }
-.zone-rooftop { background: linear-gradient(180deg, #e0f2fe, #f0f9ff 55%, #dbeafe); }
-.zone-dapur { background: linear-gradient(180deg, #fff7ed, #ffedd5); }
-.zone-musholla { background: linear-gradient(180deg, #ecfdf5, #d1fae5); }
-.zone-parkir { background: linear-gradient(180deg, #f0fdf4, #bbf7d0); }
-.office-zone-head { display: flex; flex-wrap: wrap; gap: 3px 10px; align-items: baseline; margin-bottom: 6px; }
-.office-zone-head small { color: var(--office-muted); }
-.office-zone-body { position: relative; min-height: 128px; }
-.office-zone-agents {
-  position: relative; z-index: 3; display: flex; flex-wrap: wrap;
-  gap: 2px; justify-content: center; align-items: flex-end; padding-top: 42px;
-}
-.office-zone-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
-.office-zone-plant, .office-zone-tree { position: absolute; bottom: 8px; left: 14px; width: 40px; height: 62px; pointer-events: none; }
-.office-zone-plant.right, .office-zone-tree.right { left: auto; right: 14px; transform: scale(0.85); }
-.office-zone-plant::after, .office-zone-tree::after {
-  content: ""; position: absolute; left: 50%; bottom: 0; width: 16px; height: 18px;
-  transform: translateX(-50%); background: #b45309; border-radius: 3px 3px 7px 7px;
-}
-.office-zone-tree::after { width: 8px; height: 30px; background: #7c5236; border-radius: 4px; }
-.office-zone-plant i, .office-zone-tree i {
-  position: absolute; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #4ade80, #15803d 75%);
-}
-.office-zone-plant i:nth-child(1), .office-zone-tree i:nth-child(1) { width: 38px; height: 38px; left: 1px; top: 0; }
-.office-zone-plant i:nth-child(2), .office-zone-tree i:nth-child(2) { width: 28px; height: 28px; left: -5px; top: 22px; }
-.office-zone-plant i:nth-child(3), .office-zone-tree i:nth-child(3) { width: 28px; height: 28px; right: -5px; top: 22px; }
-.office-zone-bench {
-  position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-  width: 92px; height: 12px; border-radius: 5px; background: #a16207;
-  box-shadow: 0 10px 0 -4px #854d0e;
-}
-.office-zone-table {
-  position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-  width: 130px; height: 44px; border-radius: 12px;
-  background: linear-gradient(180deg, #fff, #fed7aa); border: 1px solid #fdba74;
-  display: flex; gap: 12px; justify-content: center; align-items: center;
-}
-.office-zone-table i { width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 2px solid #fb923c; }
-.office-zone-prayer {
-  position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-  display: flex; gap: 10px;
-}
-.office-zone-prayer i {
-  width: 34px; height: 58px; border-radius: 8px 8px 4px 4px;
-  background: linear-gradient(180deg, #059669, #047857);
-  box-shadow: inset 0 0 0 3px rgba(255,255,255,0.35);
-}
-
-/* NPC AI hidup */
-.office-light .office-agent {
-  transition: transform 1.9s ease-in-out, background 0.2s ease;
-  will-change: transform;
-}
-.office-light .office-bubble {
-  background: #fff; color: #1c2b26; border: 1px solid #d7e3dc;
-  box-shadow: 0 8px 20px rgba(28, 43, 38, 0.13);
-}
-.office-light .office-bubble::after { background: #fff; border-right: 1px solid #d7e3dc; border-bottom: 1px solid #d7e3dc; }
-.office-light .office-name-label {
-  background: rgba(15, 23, 42, 0.88); color: #fff;
-}
-.office-light .office-agent-plate small { color: #5b6b62; opacity: 1; }
-.office-agent-leg {
-  position: absolute; bottom: 2px; width: 9px; height: 24px; border-radius: 5px;
-  background: #334155; display: none;
-}
-.office-agent-leg.left { left: 28px; }
-.office-agent-leg.right { right: 28px; }
-.office-agent.pose-walk .office-agent-leg,
-.office-agent.pose-stand .office-agent-leg { display: block; }
-.office-agent.pose-walk .office-agent-leg.left { animation: officeStep 0.55s ease-in-out infinite; transform-origin: top center; }
-.office-agent.pose-walk .office-agent-leg.right { animation: officeStep 0.55s ease-in-out infinite reverse; transform-origin: top center; }
-.office-agent.pose-walk .office-agent-figure { animation: officeBob 0.55s ease-in-out infinite; }
-.office-agent.pose-stand .office-agent-arm.left { transform: rotate(58deg); }
-.office-agent.pose-stand .office-agent-arm.right { transform: rotate(-58deg); }
-@keyframes officeStep { 0%, 100% { transform: rotate(20deg); } 50% { transform: rotate(-20deg); } }
-@keyframes officeBob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -3px; } }
-.office-light .office-agent.highlighted {
-  background: rgba(16, 185, 129, 0.14); border-radius: 16px;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.55);
-}
-@media (prefers-reduced-motion: reduce) {
-  .office-light .office-agent { transition: none; }
-  .office-agent.pose-walk .office-agent-leg,
-  .office-agent.pose-walk .office-agent-figure { animation: none; }
-}
-
-.office-light .office-info { margin-top: 14px; }
-.office-light .office-info p, .office-light .office-task span { color: #42544c; }
-.office-light .office-tip {
-  background: var(--office-card); border: 1px dashed #b9cdc2; border-radius: 14px;
-  padding: 12px 15px; color: #42544c; line-height: 1.55;
-}
-
-/* Kolom kanan: log + panel */
-.office-side { display: grid; gap: 14px; min-width: 0; }
-.office-log-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; justify-content: space-between; }
-.office-log-head h2 { margin: 0; }
-.office-log-head small { color: var(--office-muted); }
-.office-log-stats {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0;
-}
-.office-log-stats > div {
-  background: #f6f9f7; border: 1px solid var(--office-line); border-radius: 14px;
-  padding: 10px 8px; text-align: center; display: grid; gap: 2px;
-}
-.office-log-stats strong { font-size: 1.45rem; line-height: 1; }
-.office-log-stats small { color: var(--office-muted); font-size: 0.74rem; line-height: 1.3; }
-.office-log-caption {
-  margin: 4px 0 8px; font-size: 0.74rem; font-weight: 800;
-  letter-spacing: 0.09em; text-transform: uppercase; color: var(--office-muted);
-}
-.office-log-list { list-style: none; margin: 0; padding: 0; display: grid; max-height: 380px; overflow-y: auto; }
-.office-log-list li {
-  display: flex; gap: 9px; align-items: baseline; padding: 8px 2px;
-  border-bottom: 1px dashed var(--office-line); font-size: 0.88rem; line-height: 1.45;
-}
-.office-log-list li:last-child { border-bottom: 0; }
-.office-log-icon { flex: 0 0 auto; }
-.office-log-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.office-log-list time { color: var(--office-muted); font-size: 0.78rem; flex: 0 0 auto; }
-
-.office-light .office-panel h2 { margin: 0 0 10px; font-size: 1.05rem; }
-.office-light .office-panel input {
-  width: 100%; padding: 10px 12px; border-radius: 12px; font: inherit; color: inherit;
-  border: 1px solid var(--office-line); background: #f8faf9;
-}
-.office-panel-hint { color: var(--office-muted); line-height: 1.55; font-size: 0.9rem; }
-.office-meeting-participants { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
-.office-meeting-participants label {
-  display: inline-flex; gap: 7px; align-items: center; cursor: pointer;
-  border: 1px solid var(--office-line); border-radius: 999px; padding: 5px 11px 5px 6px;
-  font-size: 0.88rem; font-weight: 600;
-}
-.office-meeting-participants label > span {
-  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
-  color: #fff; font-size: 0.66rem; font-weight: 800;
-}
-.office-meeting-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.office-meeting-conclusion {
-  background: #fffbeb; border: 1px solid #fde68a; border-radius: 13px;
-  padding: 11px 13px; margin: 10px 0; white-space: pre-wrap; line-height: 1.55;
-}
-.office-meeting-notes { margin-top: 14px; display: grid; gap: 10px; }
-.office-meeting-notes h3 { margin: 0; font-size: 0.94rem; }
-.office-meeting-notes article {
-  border: 1px solid var(--office-line); border-radius: 13px; padding: 11px 13px;
-  display: grid; gap: 4px; background: #fcfdfc;
-}
-.office-meeting-notes small { color: var(--office-muted); }
-.office-meeting-notes p { margin: 0; white-space: pre-wrap; line-height: 1.55; font-size: 0.92rem; }
+/* Panel diskusi/meeting/pelayanan di dalam kantor (gelap). */
 .office-chat-list {
-  height: 300px; overflow-y: auto; display: grid; align-content: start; gap: 8px;
-  background: #f6f9f7; border: 1px solid var(--office-line); border-radius: 14px; padding: 11px;
+  height: 168px; overflow-y: auto; display: grid; gap: 7px; align-content: start;
+  background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 14px; padding: 10px;
 }
+.office-chat-empty, .office-chat-typing { color: #94a3b8; font-size: 0.83rem; margin: 0; }
 .office-chat-msg {
-  background: #fff; border: 1px solid var(--office-line); border-radius: 13px;
-  padding: 8px 11px; max-width: 92%; justify-self: start;
+  max-width: 82%; background: #1e293b; border-radius: 13px; padding: 7px 11px;
+  justify-self: start;
 }
-.office-chat-msg.mine { justify-self: end; background: #dcf8e8; border-color: #a7e8c5; }
-.office-chat-msg.ai { background: #eef6ff; border-color: #bfdbfe; }
-.office-chat-msg small { color: var(--office-muted); }
-.office-chat-msg p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.office-chat-empty, .office-chat-typing { color: var(--office-muted); margin: 0; }
-.office-chat-error { color: #b91c1c; line-height: 1.5; }
-.office-chat-form { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
-.office-chat-form .office-chat-name { flex: 0 1 128px; }
-.office-chat-form input:not(.office-chat-name) { flex: 1 1 170px; min-width: 0; }
-.office-chat-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
-.office-light details.office-service summary { cursor: pointer; font-weight: 800; font-size: 1rem; list-style: none; }
-.office-light details.office-service summary::-webkit-details-marker { display: none; }
-.office-light .office-service p { color: #42544c; }
-.office-light .office-service-form input { background: #f8faf9; border-color: var(--office-line); color: inherit; }
-.office-light .office-service-answer { background: #f0fdf9; border-color: #a7f3d0; }
+.office-chat-msg.mine { background: #14532d; justify-self: end; }
+.office-chat-msg.ai { background: #3b0764; }
+.office-chat-msg small { color: #94a3b8; font-size: 0.7rem; }
+.office-chat-msg p { margin: 2px 0 0; font-size: 0.87rem; white-space: pre-wrap; color: #e2e8f0; }
+.office-chat-error { color: #fda4af; font-size: 0.83rem; }
+.office-chat-form { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.office-chat-form input {
+  background: #0f172a; border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px; padding: 8px 13px; color: #e2e8f0; flex: 1; min-width: 180px;
+}
+.office-chat-form .office-chat-name { flex: 0 1 150px; min-width: 110px; }
+.office-chat-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+.office-meeting-participants { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 9px; }
+.office-meeting-participants label {
+  display: inline-flex; gap: 7px; align-items: center; font-size: 0.83rem;
+  background: rgba(30, 41, 59, 0.8); padding: 6px 11px 6px 7px; border-radius: 999px;
+  cursor: pointer;
+}
+.office-meeting-participants label span {
+  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; font-size: 0.62rem; font-weight: 700;
+}
+.office-meeting-conclusion {
+  background: rgba(6, 78, 59, 0.5); border: 1px solid rgba(52, 211, 153, 0.4);
+  border-radius: 14px; padding: 10px 13px; margin: 8px 0;
+}
+.office-meeting-conclusion p { white-space: pre-wrap; }
+.office-meeting-notes article {
+  border-top: 1px solid rgba(148, 163, 184, 0.15); padding: 8px 0;
+}
+.office-meeting-notes small { display: block; color: #94a3b8; }
+.office-meeting-notes p { white-space: pre-wrap; font-size: 0.85rem; }
+.office-service-stages { margin: 8px 0; padding-left: 20px; line-height: 1.6; }
+.office-service-answer {
+  background: rgba(30, 41, 59, 0.85); border-radius: 14px; padding: 10px 13px; margin-top: 8px;
+}
+.office-service-answer p { white-space: pre-wrap; margin: 4px 0 0; }
 
-/* Bilah bawah rutinitas */
-.office-routine-bar {
-  position: sticky; bottom: 12px; z-index: 40; margin-top: 16px;
-  display: flex; gap: 7px; align-items: center; overflow-x: auto;
-  background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(8px);
-  border: 1px solid var(--office-line); border-radius: 999px;
-  padding: 8px; box-shadow: 0 18px 44px rgba(28, 43, 38, 0.18);
-  scrollbar-width: none;
+/* Editor kantor di /admin tetap memakai kelas lama ini. */
+.office-admin-list { display: grid; gap: 8px; margin: 10px 0; }
+.office-admin-row {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
 }
-.office-routine-bar::-webkit-scrollbar { display: none; }
-.office-routine-bar button {
-  flex: 0 0 auto; font: inherit; font-weight: 700; font-size: 0.9rem; cursor: pointer;
-  color: #334155; background: #f1f5f4; border: 1px solid transparent;
-  border-radius: 999px; padding: 9px 15px;
-}
-.office-routine-bar button:hover { background: #e2efea; }
-.office-routine-bar button.active { background: #0f172a; color: #fff; }
-.office-routine-sep { flex: 0 0 auto; width: 1px; height: 26px; background: var(--office-line); }
+.office-admin-agent { display: grid; min-width: 170px; }
+.office-admin-agent small { color: var(--muted); }
 
-/* Responsif HP */
-@media (max-width: 1280px) {
-  .office-layout { grid-template-columns: 264px minmax(0, 1fr); }
-  .office-side { grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start; }
-}
-@media (max-width: 860px) {
-  .office-layout { grid-template-columns: minmax(0, 1fr); }
-  .office-left { position: static; }
-  .office-slice-list { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-  .office-side { grid-template-columns: minmax(0, 1fr); }
-  .office-light .office-rooms { grid-template-columns: minmax(0, 1fr); }
-  .office-chat-list { height: 280px; }
-  .office-search { order: 3; flex-basis: 100%; max-width: none; }
+@media (max-width: 900px) {
+  .office-world-page { height: auto; min-height: 100dvh; overflow: visible; display: block; }
+  .office3d-main { grid-template-columns: minmax(0, 1fr); }
+  .office3d-sidebar { order: 2; border-right: 0; overflow: visible; }
+  .office3d-agent-list {
+    display: flex; overflow-x: auto; padding-bottom: 6px;
+  }
+  .office3d-agent { flex: 0 0 218px; }
+  .office3d-viewport { order: 1; height: 58dvh; min-height: 380px; }
+  .office3d-bottom { max-height: none; overflow: visible; }
+  .office3d-stats > div { min-width: 64px; }
+  .office3d-info { left: 8px; right: 8px; bottom: 8px; width: auto; }
 }
