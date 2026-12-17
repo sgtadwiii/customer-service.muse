@@ -1,20 +1,10 @@
-// Konfigurasi AI agent yang diisi lewat halaman /admin dan disimpan di
-// localStorage browser perangkat admin.
-//
-// Multi akun: admin bisa menyimpan beberapa konfigurasi akun AI/provider
-// sekaligus dan memilih satu akun aktif yang dipakai room. Pemakaian token
-// (dari field "usage" respons API, bila penyedia mengembalikannya) dicatat
-// lokal per akun dan hanya ditampilkan di halaman /admin, tidak pernah
-// ditampilkan ke pengguna room biasa.
-//
-// PERINGATAN KEAMANAN: API key yang disimpan di localStorage bisa dilihat
-// siapa pun yang bisa membuka browser ini (termasuk lewat DevTools), dan
-// panggilan API dilakukan langsung dari browser sehingga key terlihat di
-// lalu lintas jaringan perangkat ini. Ini hanya cocok untuk pemakaian
-// pribadi/demo di perangkat sendiri. Jangan pakai di komputer bersama,
-// jangan bagikan key, dan gunakan tombol hapus di halaman /admin bila
-// perangkat akan dipakai orang lain. Untuk pemakaian publik yang aman,
-// gunakan env server (AI_API_KEY) lewat route /api/ai.
+// Tipe + preset akun AI. Konfigurasi akun AI (termasuk API key)
+// sekarang disimpan di Supabase (cs_ai_accounts) dan dikelola admin
+// lewat /admin; server route /api/ai membacanya memakai
+// SUPABASE_SERVICE_ROLE_KEY. Fungsi localStorage di file ini hanya
+// untuk membaca konfigurasi lama sekali saat migrasi ke Supabase,
+// lalu konfigurasi lokal itu dihapus. Statistik token dicatat server
+// di Supabase dan hanya tampil di /admin.
 
 export type AiConfig = {
   /** Nama peserta AI di room, mis. "Muse AI". */

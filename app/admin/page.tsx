@@ -5,13 +5,10 @@ import { FormEvent, useEffect, useState } from "react";
 import {
   AI_PRESETS,
   activeAiAccount,
-  callAiFromBrowser,
   clearAiAccounts,
   emptyUsageStats,
   loadAiAccounts,
   makeAiAccount,
-  resetAiUsage,
-  saveAiAccounts,
   type AiAccount,
   type AiAccountsState,
 } from "@/lib/ai-config";
@@ -24,6 +21,13 @@ import {
 } from "@/lib/app-settings";
 import {
   adminCleanupMessages,
+  adminDeleteMessage,
+  fetchAdminAiAccounts,
+  fetchAdminMessages,
+  fetchAdminPhotos,
+  saveAdminAiAccounts,
+  type AdminMessageRow,
+  type AdminPhotoRow,
   adminDeleteAnonHistory,
   adminDeleteProfile,
   adminDeleteRoom,
@@ -41,9 +45,11 @@ import { isSupabaseConfigured } from "@/lib/supabase";
 // Halaman khusus admin, wajib login akun admin dulu.
 // Isinya: aturan web untuk semua pengguna (tersimpan di Supabase
 // cs_settings), multi akun AI/provider, ganti akun aktif, dan
-// statistik pemakaian token per akun. API key AI dan token tersimpan
-// di localStorage browser admin ini dan TIDAK ditampilkan ke pengguna
-// room biasa. Env server (AI_API_KEY di Vercel) tetap cadangan.
+// statistik pemakaian token per akun. API key AI tersimpan di Supabase
+// (cs_ai_accounts), hanya bisa dikelola admin login lewat RPC, dan
+// dipanggil server route /api/ai memakai SUPABASE_SERVICE_ROLE_KEY
+// sehingga key tidak sampai ke browser pengguna. Konfigurasi lokal
+// lama dimigrasikan ke Supabase saat admin pertama kali login.
 //
 // Login admin bukan Supabase Auth: kata sandi ter-hash di cs_admins,
 // sesi token ter-hash 7 hari. Akun admin pertama bebas dibuat
@@ -70,6 +76,13 @@ export default function AdminPage() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [dataBusy, setDataBusy] = useState(false);
   const [authCheckError, setAuthCheckError] = useState("");
+  const [aiRemote, setAiRemote] = useState(false);
+  const [msgCategory, setMsgCategory] = useState("all");
+  const [msgRoom, setMsgRoom] = useState("");
+  const [adminMessages, setAdminMessages] = useState<AdminMessageRow[]>([]);
+  const [photoCategory, setPhotoCategory] = useState("all");
+  const [adminPhotos, setAdminPhotos] = useState<AdminPhotoRow[]>([]);
+  const [tablesBusy, setTablesBusy] = useState(false);
 
   // Semua hooks WAJIB di atas return awal mana pun. useEffect yang
   // diletakkan setelah `if (!state) return ...` membuat jumlah hooks
@@ -121,6 +134,35 @@ export default function AdminPage() {
   useEffect(() => {
     if (!adminUser) return;
     let cancelled = false;
+    void (async () => {
+      try {
+        const rows = await fetchAdminAiAccounts();
+        if (cancelled) return;
+        if (rows.length > 0) {
+          const accounts = rows.map((row) => makeAiAccount(row as Partial<AiAccount>));
+          const activeRow = (rows as Array<{ id?: string; isActive?: boolean; usage?: unknown }>).find((r) => r.isActive);
+          const usage: AiAccountsState["usage"] = {};
+          for (const row of rows as Array<{ id?: string; usage?: AiAccountsState["usage"][string] }>) {
+            if (row.id && row.usage) usage[row.id] = { ...emptyUsageStats(), ...row.usage };
+          }
+          const next: AiAccountsState = { accounts, activeId: activeRow?.id || accounts[0].id, usage };
+          setState(next); setAiRemote(true);
+          const active = activeAiAccount(next);
+          setEditingId(active.id); setDraft(active);
+        } else {
+          // Migrasi konfigurasi lokal lama ke Supabase, lalu hapus lokal.
+          const local = loadAiAccounts();
+          if (local.accounts.some((a) => a.apiKey)) {
+            await saveAdminAiAccounts(local);
+            clearAiAccounts();
+            if (!cancelled) { setState(local); setAiRemote(true); setStatus("Konfigurasi AI lama dimigrasikan ke Supabase dan dihapus dari Supabase."); }
+          } else if (!cancelled) setAiRemote(true);
+        }
+      } catch {
+        if (!cancelled) setStatus("Gagal memuat AI dari Supabase. Jalankan ulang supabase/schema.sql terbaru, lalu muat ulang.");
+      }
+      void loadAdminTables();
+    })();
     setDataBusy(true);
     fetchAdminOverview()
       .then((data) => {
@@ -166,10 +208,28 @@ export default function AdminPage() {
   );
 
   function persist(next: AiAccountsState, message?: string) {
-    const saved = saveAiAccounts(next);
-    setState(saved);
+    setState(next);
     if (message) setStatus(message);
-    return saved;
+    void saveAdminAiAccounts(next)
+      .then(() => setAiRemote(true))
+      .catch(() => setStatus("Gagal menyimpan AI ke Supabase. Jalankan ulang supabase/schema.sql terbaru."));
+    return next;
+  }
+
+  async function loadAdminTables() {
+    setTablesBusy(true);
+    try {
+      const [msgs, photos] = await Promise.all([
+        fetchAdminMessages(msgCategory, msgRoom.trim()),
+        fetchAdminPhotos(photoCategory),
+      ]);
+      setAdminMessages(msgs);
+      setAdminPhotos(photos);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Gagal memuat tabel pesan/foto.");
+    } finally {
+      setTablesBusy(false);
+    }
   }
 
   function selectAccount(account: AiAccount) {
@@ -203,7 +263,7 @@ export default function AdminPage() {
         activeId: state!.activeId === account.id ? accounts[0].id : state!.activeId,
         usage,
       },
-      `Akun "${account.label}" dihapus dari browser ini.`,
+      `Akun "${account.label}" dihapus dari Supabase.`,
     );
     selectAccount(activeAiAccount(next));
   }
@@ -229,7 +289,7 @@ export default function AdminPage() {
     const saved = persist(
       { ...state!, accounts },
       draft.apiKey
-        ? `Akun "${draft.label}" tersimpan di browser ini${state!.activeId === editingId ? " dan sedang aktif di room" : ""}.`
+        ? `Akun "${draft.label}" tersimpan di Supabase${state!.activeId === editingId ? " dan sedang aktif di room" : ""}.`
         : "Tersimpan, tetapi API key masih kosong jadi akun ini belum bisa menjawab.",
     );
     selectAccount(saved.accounts.find((item) => item.id === editingId) || draft);
@@ -237,10 +297,10 @@ export default function AdminPage() {
 
   function handleDeleteAll() {
     clearAiAccounts();
-    const fresh = loadAiAccounts();
-    setState(fresh);
-    selectAccount(activeAiAccount(fresh));
-    setStatus("Semua akun AI, API key, dan statistik token sudah dihapus dari browser ini.");
+    const account = makeAiAccount({ label: "Akun AI 1" });
+    const fresh: AiAccountsState = { accounts: [account], activeId: account.id, usage: {} };
+    persist(fresh, "Semua akun AI, API key, dan statistik token sudah dihapus dari Supabase.");
+    selectAccount(account);
   }
 
   async function handleAuth(event: FormEvent) {
@@ -309,7 +369,7 @@ export default function AdminPage() {
       setStatus(
         isSupabaseConfigured()
           ? "Aturan web tersimpan dan berlaku untuk semua pengguna."
-          : "Aturan tersimpan di browser ini (mode demo lokal).",
+          : "Aturan tersimpan di Supabase (mode demo lokal).",
       );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Gagal menyimpan aturan.");
@@ -342,20 +402,34 @@ export default function AdminPage() {
       return;
     }
     setTesting(true);
-    setStatus(`Menghubungi ${account.baseUrl} dengan model ${account.model}...`);
+    setStatus(`Menghubungi ${account.baseUrl} dengan model ${account.model} lewat server...`);
     try {
-      const { reply, usage } = await callAiFromBrowser(
-        account,
-        "Balas singkat: halo, koneksi berhasil.",
-        [],
-      );
-      setState(loadAiAccounts());
+      // Beri waktu simpan ke Supabase sebelum server membaca akun ini.
+      await saveAdminAiAccounts(saved);
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "Balas singkat: halo, koneksi berhasil.", accountId: account.id }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        reply?: string; error?: string;
+        usage?: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
+      } | null;
+      if (!response.ok || !data?.reply) throw new Error(data?.error || "Tes koneksi gagal.");
       setStatus(
-        `Tes berhasil. Jawaban AI: "${reply.slice(0, 200)}"` +
-          (usage
-            ? ` Token terpakai: ${usage.totalTokens} (prompt ${usage.promptTokens} + jawaban ${usage.completionTokens}).`
+        `Tes berhasil. Jawaban AI: "${data.reply.slice(0, 200)}"` +
+          (data.usage
+            ? ` Token terpakai: ${data.usage.totalTokens} (prompt ${data.usage.promptTokens} + jawaban ${data.usage.completionTokens}).`
             : " Penyedia tidak mengembalikan data token untuk panggilan ini."),
       );
+      const rows = await fetchAdminAiAccounts().catch(() => []);
+      if (rows.length) {
+        const usage: AiAccountsState["usage"] = {};
+        for (const row of rows as Array<{ id?: string; usage?: AiAccountsState["usage"][string] }>) {
+          if (row.id && row.usage) usage[row.id] = { ...emptyUsageStats(), ...row.usage };
+        }
+        setState((prev) => (prev ? { ...prev, usage } : prev));
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Tes koneksi gagal.");
     } finally {
@@ -497,32 +571,50 @@ export default function AdminPage() {
       </header>
 
       <section className="admin-warning" role="alert">
-        <strong>Peringatan keamanan, baca dulu:</strong>
+        <strong>Konfigurasi AI, baca dulu:</strong>
         <ul>
           <li>
-            Semua API key akun AI <strong>tersimpan di browser perangkat ini</strong> (localStorage)
-            dan AI dipanggil langsung dari browser.
+            API key tersimpan di <strong>Supabase</strong> (cs_ai_accounts), bukan di browser.
+            Pengguna biasa tidak bisa membacanya; AI dipanggil server route /api/ai.
           </li>
           <li>
-            Siapa pun yang bisa membuka browser ini bisa melihat API key-nya, termasuk lewat
-            DevTools. Hanya untuk pemakaian pribadi/demo di perangkat sendiri.
+            Server butuh env <strong>SUPABASE_SERVICE_ROLE_KEY</strong> di Vercel
+            (Settings, Environment Variables, tanpa awalan NEXT_PUBLIC_), lalu redeploy.
+            Tanpa itu AI belum bisa menjawab walau key sudah diisi di sini.
+          </li>
+          <li>
+            Muse/Meta AI tidak menyediakan API key publik untuk ditempel. Pakai API key
+            penyedia kompatibel OpenAI (Groq/Gemini/OpenRouter/OpenAI), nama AI bebas
+            mis. Muse, lalu pengguna men-tag @muse atau @ai di room.
           </li>
           <li>
             Statistik token di halaman ini hanya terlihat di sini, tidak ditampilkan ke pengguna
             room biasa. Angka token berasal dari respons penyedia; bila penyedia tidak
             mengembalikan data usage, panggilan tetap dihitung tanpa token.
           </li>
-          <li>Jangan dipakai di komputer bersama, dan jangan bagikan API key ke siapa pun.</li>
+          <li>Jangan bagikan API key atau service role key ke siapa pun.</li>
         </ul>
       </section>
 
       {status ? (
-        <div className="notice" role="status">
-          {status}
+        <div className="center-popup-backdrop" onClick={() => setStatus("")}>
+          <div className="center-popup" role="status" onClick={(event) => event.stopPropagation()}>
+            <p>{status}</p>
+            <button type="button" className="primary-btn" onClick={() => setStatus("")}>Oke</button>
+          </div>
         </div>
       ) : null}
 
-      <section className="room-join card admin-wide">
+      <nav className="admin-nav" aria-label="Bagian admin">
+        <a href="#aturan">Aturan web</a>
+        <a href="#data">Kendali data</a>
+        <a href="#pesan">Tabel pesan</a>
+        <a href="#foto">Tabel foto</a>
+        <a href="#ai">Akun AI</a>
+        <a href="#admin-baru">Admin lain</a>
+      </nav>
+
+      <section id="aturan" className="room-join card admin-wide admin-section">
         <h2>Aturan web</h2>
         <p className="hint">
           Berlaku untuk semua pengguna
@@ -612,7 +704,7 @@ export default function AdminPage() {
       </section>
 
 
-      <section className="room-join card admin-wide">
+      <section id="data" className="room-join card admin-wide admin-section">
         <h2>Kendali data</h2>
         <p className="hint">
           Pengguna aktif, list username, dan daftar room. Hapus data di sini
@@ -811,7 +903,71 @@ export default function AdminPage() {
         )}
       </section>
 
-      <section className="room-join card admin-wide">
+      <section id="pesan" className="room-join card admin-wide admin-section">
+        <h2>Tabel pesan (cs_room_messages)</h2>
+        <p className="hint">Riwayat chat grup, anonymous, dan chat pribadi. Filter per kategori atau kode room. Isi chat pribadi terenkripsi tampil sebagai ciphertext, admin tidak bisa membacanya.</p>
+        <div className="admin-filters">
+          <select value={msgCategory} onChange={(e) => setMsgCategory(e.target.value)} aria-label="Kategori pesan">
+            <option value="all">Semua</option><option value="room">Room grup</option>
+            <option value="anon">Anonymous</option><option value="dm">Chat pribadi</option>
+          </select>
+          <input value={msgRoom} onChange={(e) => setMsgRoom(e.target.value)} placeholder="Kode room, mis. DISKUSI-ADMIN" />
+          <button type="button" className="ghost-btn" disabled={tablesBusy} onClick={() => void loadAdminTables()}>
+            {tablesBusy ? "Memuat..." : "Tampilkan"}
+          </button>
+        </div>
+        <div className="admin-table-wrap"><table className="admin-table">
+          <thead><tr><th>Waktu</th><th>Room</th><th>Jenis</th><th>Pengirim</th><th>Isi</th><th>Aksi</th></tr></thead>
+          <tbody>
+            {adminMessages.map((m) => (
+              <tr key={m.id}>
+                <td>{new Date(m.created_at).toLocaleString("id-ID")}</td>
+                <td>{m.room_code}</td><td>{m.category}/{m.kind}</td>
+                <td>{m.sender_name}{m.sender_username ? ` @${m.sender_username}` : ""}</td>
+                <td>{m.recalled ? "🚫 Ditarik" : m.category === "dm" ? "🔐 Terenkripsi" : m.body}
+                  {m.reply_to_sender ? <><br /><small>↩ {m.reply_to_sender}: {m.reply_to_body}</small></> : null}
+                  {m.has_image ? " 📷" : ""}{m.has_audio ? " 🎤" : ""}</td>
+                <td><button type="button" className="ghost-btn mini-btn danger-btn" disabled={tablesBusy}
+                  onClick={() => void runDataAction("Hapus pesan ini permanen?", async () => { await adminDeleteMessage(m.id); await loadAdminTables(); return "Pesan dihapus."; })}>
+                  Hapus</button></td>
+              </tr>
+            ))}
+            {adminMessages.length === 0 ? <tr><td colSpan={6}>Belum ada pesan pada filter ini.</td></tr> : null}
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="foto" className="room-join card admin-wide admin-section">
+        <h2>Tabel foto grup & anonymous</h2>
+        <p className="hint">Foto sekali lihat yang sudah dilihat datanya sudah dihapus dari database, jadi pratinjaunya kosong dan statusnya tampil apa adanya.</p>
+        <div className="admin-filters">
+          <select value={photoCategory} onChange={(e) => setPhotoCategory(e.target.value)} aria-label="Kategori foto">
+            <option value="all">Semua</option><option value="room">Room grup</option><option value="anon">Anonymous</option>
+          </select>
+          <button type="button" className="ghost-btn" disabled={tablesBusy} onClick={() => void loadAdminTables()}>
+            {tablesBusy ? "Memuat..." : "Tampilkan"}
+          </button>
+        </div>
+        <div className="admin-photo-grid">
+          {adminPhotos.map((photo) => (
+            <article key={photo.id} className="admin-photo-card">
+              {photo.image_data ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={photo.image_data} alt="Foto chat" loading="lazy" onClick={() => window.open(photo.image_data || "", "_blank")} />
+              ) : <p className="hint">👁 Sekali lihat, sudah dilihat{photo.viewed_at ? ` ${new Date(photo.viewed_at).toLocaleString("id-ID")}` : ""}, data foto terhapus.</p>}
+              <span>{photo.category} • {photo.room_code}</span>
+              <span>{photo.sender_name}{photo.sender_username ? ` @${photo.sender_username}` : ""}</span>
+              <span>{new Date(photo.created_at).toLocaleString("id-ID")}{photo.view_once ? " • sekali lihat" : ""}</span>
+              <button type="button" className="ghost-btn mini-btn danger-btn" disabled={tablesBusy}
+                onClick={() => void runDataAction("Hapus foto/pesan ini permanen?", async () => { await adminDeleteMessage(photo.id); await loadAdminTables(); return "Foto dihapus."; })}>
+                Hapus</button>
+            </article>
+          ))}
+          {adminPhotos.length === 0 ? <p className="hint">Belum ada foto pada filter ini.</p> : null}
+        </div>
+      </section>
+
+      <section id="admin-baru" className="room-join card admin-wide admin-section">
         <h2>Buat akun admin lain</h2>
         <form onSubmit={handleCreateAnotherAdmin} className="room-join-form">
           <label>
@@ -840,8 +996,8 @@ export default function AdminPage() {
         </form>
       </section>
 
-      <section className="room-join card admin-wide">
-        <h2>Akun AI tersimpan ({state.accounts.length})</h2>
+      <section id="ai" className="room-join card admin-wide admin-section">
+        <h2>Akun AI di Supabase ({state.accounts.length})</h2>
         <div className="ai-account-list">
           {state.accounts.map((account) => {
             const usage = state.usage[account.id] || emptyUsageStats();
@@ -907,9 +1063,7 @@ export default function AdminPage() {
             type="button"
             className="ghost-btn"
             onClick={() => {
-              resetAiUsage();
-              setState(loadAiAccounts());
-              setStatus("Statistik token semua akun direset.");
+              persist({ ...state, usage: {} }, "Statistik token semua akun direset di Supabase.");
             }}
           >
             Reset statistik token
@@ -1005,7 +1159,7 @@ export default function AdminPage() {
           </label>
 
           <button type="submit" className="primary-btn room-join-btn">
-            Simpan akun ini di browser
+            Simpan akun ini ke Supabase
           </button>
         </form>
 

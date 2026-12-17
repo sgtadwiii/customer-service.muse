@@ -758,3 +758,133 @@ grant execute on function public.cs_admin_delete_profile(text, text) to anon, au
 grant execute on function public.cs_admin_delete_room(text, text) to anon, authenticated;
 grant execute on function public.cs_admin_delete_anon_history(text, text) to anon, authenticated;
 grant execute on function public.cs_admin_cleanup_messages(text, integer) to anon, authenticated;
+
+-- ============================================================
+-- Reply, tag @username, API AI di Supabase, tabel pesan/foto admin,
+-- fondasi bot musik (WAJIB jalankan ulang file ini).
+-- API key AI TIDAK bisa dibaca pengguna biasa: tabel cs_ai_accounts
+-- tertutup untuk anon, admin mengelolanya lewat RPC sesi admin, dan
+-- server membaca akun aktif memakai SUPABASE_SERVICE_ROLE_KEY
+-- (env server Vercel, JANGAN beri awalan NEXT_PUBLIC_).
+-- ============================================================
+
+alter table public.cs_room_messages add column if not exists reply_to_id uuid;
+alter table public.cs_room_messages add column if not exists reply_to_sender text not null default '';
+alter table public.cs_room_messages add column if not exists reply_to_body text not null default '';
+alter table public.cs_room_messages add column if not exists mentions text[] not null default '{}';
+
+create table if not exists public.cs_ai_accounts (
+  id text primary key,
+  label text not null default 'Akun AI',
+  name text not null default 'Muse AI',
+  api_key text not null default '',
+  base_url text not null default 'https://api.openai.com/v1',
+  model text not null default 'gpt-4o-mini',
+  is_active boolean not null default false,
+  usage jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+alter table public.cs_ai_accounts enable row level security;
+revoke all on public.cs_ai_accounts from anon, authenticated;
+
+create or replace function public.cs_admin_ai_list(p_token_hash text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return null; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object(
+    'id',id,'label',label,'name',name,'apiKey',api_key,'baseUrl',base_url,
+    'model',model,'isActive',is_active,'usage',usage) order by updated_at)
+    from public.cs_ai_accounts),'[]'::jsonb);
+end; $$;
+
+create or replace function public.cs_admin_ai_save(p_token_hash text, p_state jsonb)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare item jsonb; v_active text := coalesce(p_state->>'activeId','');
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return false; end if;
+  delete from public.cs_ai_accounts;
+  for item in select * from jsonb_array_elements(coalesce(p_state->'accounts','[]'::jsonb)) loop
+    insert into public.cs_ai_accounts(id,label,name,api_key,base_url,model,is_active,usage,updated_at)
+    values (item->>'id', coalesce(nullif(item->>'label',''),'Akun AI'),
+      coalesce(nullif(item->>'name',''),'Muse AI'), coalesce(item->>'apiKey',''),
+      coalesce(nullif(item->>'baseUrl',''),'https://api.openai.com/v1'),
+      coalesce(nullif(item->>'model',''),'gpt-4o-mini'),
+      (item->>'id') = v_active,
+      coalesce(p_state->'usage'->(item->>'id'),'{}'::jsonb), now())
+    on conflict (id) do update set label=excluded.label,name=excluded.name,
+      api_key=excluded.api_key,base_url=excluded.base_url,model=excluded.model,
+      is_active=excluded.is_active,usage=excluded.usage,updated_at=now();
+  end loop;
+  return true;
+end; $$;
+
+-- Riwayat cs_room_messages untuk admin, filter kategori + room.
+-- p_category: all | room | anon | dm. Body DM terenkripsi tetap
+-- ciphertext; admin tidak bisa membaca chat pribadi.
+create or replace function public.cs_admin_messages(
+  p_token_hash text, p_category text default 'all',
+  p_room_code text default '', p_limit integer default 200)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return null; end if;
+  return coalesce((select jsonb_agg(row_to_json(m) order by m.created_at desc) from (
+    select id, room_code, sender_name, sender_username, left(body,500) as body,
+      coalesce(kind,'text') as kind, view_once, viewed_at, recalled,
+      reply_to_sender, left(reply_to_body,200) as reply_to_body, mentions,
+      (image_data is not null and image_data <> '') as has_image,
+      (audio_data is not null and audio_data <> '') as has_audio,
+      audio_duration, created_at,
+      case when room_code like 'ANON-%' then 'anon'
+           when room_code like 'DM-%' then 'dm' else 'room' end as category
+    from public.cs_room_messages
+    where (coalesce(p_room_code,'')='' or room_code=p_room_code)
+      and (coalesce(p_category,'all')='all'
+        or (p_category='anon' and room_code like 'ANON-%')
+        or (p_category='dm' and room_code like 'DM-%')
+        or (p_category='room' and room_code not like 'ANON-%' and room_code not like 'DM-%'))
+    order by created_at desc
+    limit greatest(1, least(coalesce(p_limit,200),500))
+  ) m),'[]'::jsonb);
+end; $$;
+
+-- Tabel foto grup + anonymous untuk admin. Foto sekali lihat yang
+-- sudah dilihat: image_data sudah dihapus, status viewed_at tampil.
+create or replace function public.cs_admin_photos(
+  p_token_hash text, p_category text default 'all', p_limit integer default 100)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return null; end if;
+  return coalesce((select jsonb_agg(row_to_json(m) order by m.created_at desc) from (
+    select id, room_code, sender_name, sender_username, left(body,300) as body,
+      view_once, viewed_at, image_data, created_at,
+      case when room_code like 'ANON-%' then 'anon'
+           when room_code like 'DM-%' then 'dm' else 'room' end as category
+    from public.cs_room_messages
+    where coalesce(kind,'text')='photo'
+      and room_code not like 'DM-%'
+      and (coalesce(p_category,'all')='all'
+        or (p_category='anon' and room_code like 'ANON-%')
+        or (p_category='room' and room_code not like 'ANON-%'))
+    order by created_at desc
+    limit greatest(1, least(coalesce(p_limit,100),200))
+  ) m),'[]'::jsonb);
+end; $$;
+
+create or replace function public.cs_admin_delete_message(p_token_hash text, p_id uuid)
+returns boolean language plpgsql security definer set search_path = public as $$
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return false; end if;
+  delete from public.cs_room_messages where id=p_id;
+  return found;
+end; $$;
+
+revoke all on function public.cs_admin_ai_list(text) from public;
+revoke all on function public.cs_admin_ai_save(text,jsonb) from public;
+revoke all on function public.cs_admin_messages(text,text,text,integer) from public;
+revoke all on function public.cs_admin_photos(text,text,integer) from public;
+revoke all on function public.cs_admin_delete_message(text,uuid) from public;
+grant execute on function public.cs_admin_ai_list(text) to anon, authenticated;
+grant execute on function public.cs_admin_ai_save(text,jsonb) to anon, authenticated;
+grant execute on function public.cs_admin_messages(text,text,text,integer) to anon, authenticated;
+grant execute on function public.cs_admin_photos(text,text,integer) to anon, authenticated;
+grant execute on function public.cs_admin_delete_message(text,uuid) to anon, authenticated;

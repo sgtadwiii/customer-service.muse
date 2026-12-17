@@ -10,14 +10,7 @@ import {
   useState,
 } from "react";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import {
-  AI_ACCOUNTS_STORAGE_KEY,
-  DEFAULT_AI_NAME,
-  activeAiAccount,
-  callAiFromBrowser,
-  loadAiAccounts,
-  type AiAccount,
-} from "@/lib/ai-config";
+import { DEFAULT_AI_NAME } from "@/lib/ai-config";
 import {
   DEFAULT_SETTINGS,
   SETTINGS_STORAGE_KEY,
@@ -104,6 +97,10 @@ type RoomMessage = {
   recalled?: boolean;
   reactions?: Record<string, string[]>;
   read_by?: ReadMark[];
+  reply_to_id?: string | null;
+  reply_to_sender?: string;
+  reply_to_body?: string;
+  mentions?: string[];
   created_at: string;
 };
 
@@ -243,7 +240,7 @@ function storeDemoMessages(roomCode: string, messages: RoomMessage[]) {
 }
 
 function aiQuestionFrom(body: string): string | null {
-  const match = body.match(/@ai\b/i);
+  const match = body.match(/@(ai|muse)\b/i);
   if (!match || match.index === undefined) return null;
   const question = (body.slice(0, match.index) + body.slice(match.index + match[0].length))
     .replace(/\s+/g, " ")
@@ -251,6 +248,19 @@ function aiQuestionFrom(body: string): string | null {
   return question || "Halo, perkenalkan dirimu singkat dan tanyakan apa yang bisa kamu bantu.";
 }
 
+
+// Fondasi bot musik: .play/@play dikenali sekarang, antrean dicatat dan
+// bot membalas statusnya. Pemutaran YouTube sungguhan menyusul dan harus
+// memakai pemutar resmi YouTube (iframe), bukan mengambil audio saja.
+function playCommandFrom(body: string): string | null {
+  const match = body.trim().match(/^(?:\.play|@play)\b\s*(.*)$/i);
+  return match ? match[1].trim() : null;
+}
+function mentionsFrom(body: string): string[] {
+  return Array.from(new Set(
+    Array.from(body.matchAll(/@([a-z0-9_]{3,24})/gi)).map((m) => m[1].toLowerCase()),
+  )).slice(0, 20);
+}
 
 // --- Kunci room: hash SHA-256(salt + kata sandi), tidak pernah mentah ---
 function makeSalt() {
@@ -366,8 +376,12 @@ export default function RoomChat() {
   const [typingNames, setTypingNames] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
-  const [aiAccount, setAiAccount] = useState<AiAccount | null>(null);
   const [serverAiReady, setServerAiReady] = useState(false);
+  const [serverAiName, setServerAiName] = useState(DEFAULT_AI_NAME);
+  const [replyTo, setReplyTo] = useState<RoomMessage | null>(null);
+  const [highlightId, setHighlightId] = useState("");
+  const [notifPermission, setNotifPermission] = useState<string>("default");
+  const [musicQueue, setMusicQueue] = useState<string[]>([]);
   const [aiTyping, setAiTyping] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
   // Menu aksi pesan: hanya muncul saat bubble ditahan lama / klik kanan,
@@ -425,7 +439,7 @@ export default function RoomChat() {
     Record<string, { body: string; image_data: string | null; audio_data: string | null }>
   >({});
 
-  const aiName = aiAccount?.name || DEFAULT_AI_NAME;
+  const aiName = serverAiName || DEFAULT_AI_NAME;
   const scrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const messagesRef = useRef<RoomMessage[]>([]);
   messagesRef.current = messages;
@@ -539,24 +553,17 @@ export default function RoomChat() {
   }, [supabaseReady]);
 
   useEffect(() => {
-    const refresh = () => setAiAccount(activeAiAccount(loadAiAccounts()));
-    refresh();
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === AI_ACCOUNTS_STORAGE_KEY) refresh();
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
-
-  useEffect(() => {
     let cancelled = false;
     fetch(`${BASE_PATH}/api/ai`)
       .then(async (response) => {
         if (!response.ok) throw new Error("unavailable");
-        return (await response.json()) as { configured?: boolean };
+        return (await response.json()) as { configured?: boolean; name?: string };
       })
       .then((data) => {
-        if (!cancelled) setServerAiReady(Boolean(data.configured));
+        if (!cancelled) {
+          setServerAiReady(Boolean(data.configured));
+          if (data.name) setServerAiName(data.name);
+        }
       })
       .catch(() => {
         if (!cancelled) setServerAiReady(false);
@@ -566,6 +573,29 @@ export default function RoomChat() {
     };
   }, []);
 
+
+  const prevJoinedRef = useRef("");
+  useEffect(() => {
+    if (joinedRoom && prevJoinedRef.current !== joinedRoom && roomKind === "room") {
+      setStatus(`Berhasil masuk ${roomTitle || `room ${joinedRoom}`}.`);
+    }
+    prevJoinedRef.current = joinedRoom;
+  }, [joinedRoom, roomKind, roomTitle]);
+
+  // Popup pemberitahuan melayang di tengah: hilang sendiri / ditutup.
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(""), 4200);
+    return () => clearTimeout(timer);
+  }, [status]);
+
+  // Webapp/PWA + notifikasi: service worker, izin notifikasi browser.
+  useEffect(() => {
+    if ("Notification" in window) setNotifPermission(Notification.permission);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register(`${BASE_PATH}/sw.js`).catch(() => undefined);
+    }
+  }, []);
 
   // Hitungan online untuk menu anonymous: browser yang sedang membuka
   // halaman awal / mencari pasangan, dihitung unik per browser
@@ -1391,7 +1421,7 @@ export default function RoomChat() {
           const supabase = getSupabase();
           if (!supabase) break;
           const columns =
-            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, created_at";
+            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, reply_to_id, reply_to_sender, reply_to_body, mentions, created_at";
           let { data, error } = await supabase
             .from("cs_room_messages")
             .select(columns)
@@ -1509,7 +1539,7 @@ export default function RoomChat() {
 
     async function loadHistory() {
       const columns =
-        "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, created_at";
+        "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, reply_to_id, reply_to_sender, reply_to_body, mentions, created_at";
       let { data, error } = await supabase!
         .from("cs_room_messages")
         .select(columns)
@@ -1555,7 +1585,11 @@ export default function RoomChat() {
           table: "cs_room_messages",
           filter: `room_code=eq.${joinedRoom}`,
         },
-        (payload) => appendMessage(payload.new as RoomMessage),
+        (payload) => {
+          const incoming = payload.new as RoomMessage;
+          appendMessage(incoming);
+          notifyIncoming(incoming);
+        },
       )
       .on(
         "postgres_changes",
@@ -1777,6 +1811,39 @@ export default function RoomChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, roomKind, dmPeerPublicKey, profile.username]);
 
+  function beep() {
+    try {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 880; gain.gain.value = 0.04;
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 0.15);
+    } catch { /* bunyi opsional */ }
+  }
+  function notifyIncoming(message: RoomMessage) {
+    if (message.sender_session && message.sender_session === anonSessionRef.current) return;
+    const tagged = Boolean(profile.username && (message.mentions || []).includes(profile.username));
+    if (!tagged && !document.hidden) return;
+    beep();
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const title = tagged ? `Kamu ditag di ${roomTitle || "Muse Chat"}` : `Pesan baru di ${roomTitle || "Muse Chat"}`;
+    const body = message.kind === "photo" ? "📷 Foto" : message.kind === "voice" ? "🎤 Pesan suara" : message.body.slice(0, 120);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, { body, icon: "/icon-192.png" })).catch(() => undefined);
+    } else {
+      new Notification(title, { body, icon: "/icon-192.png" });
+    }
+  }
+  async function enableNotifications() {
+    if (!("Notification" in window)) { setStatus("Browser ini tidak mendukung notifikasi."); return; }
+    const result = await Notification.requestPermission();
+    setNotifPermission(result);
+    setStatus(result === "granted"
+      ? "Notifikasi aktif. Pesan masuk akan muncul dan berbunyi saat aplikasi terbuka/terpasang."
+      : "Izin notifikasi ditolak browser. Aktifkan dari pengaturan situs bila berubah pikiran.");
+  }
+
   const postMessage = useCallback(
     async (
       senderName: string,
@@ -1840,6 +1907,10 @@ export default function RoomChat() {
           sender_name: senderName,
           sender_username: senderUsername,
           body: outBody,
+          reply_to_id: outExtra?.reply_to_id || null,
+          reply_to_sender: outExtra?.reply_to_sender || "",
+          reply_to_body: outExtra?.reply_to_body || "",
+          mentions: outExtra?.mentions || mentionsFrom(body),
           kind: outExtra?.kind || "text",
           audio_data: outExtra?.audio_data || null,
           audio_duration: outExtra?.audio_duration || 0,
@@ -1850,7 +1921,7 @@ export default function RoomChat() {
           .from("cs_room_messages")
           .insert({ ...base, sender_session: senderSession })
           .select(
-            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, created_at",
+            "id, room_code, sender_name, sender_username, sender_session, body, kind, audio_data, audio_duration, image_data, view_once, viewed_at, recalled, reactions, read_by, reply_to_id, reply_to_sender, reply_to_body, mentions, created_at",
           )
           .single();
         if (error) {
@@ -1886,6 +1957,10 @@ export default function RoomChat() {
         audio_duration: outExtra?.audio_duration || 0,
         image_data: outExtra?.image_data || null,
         view_once: Boolean(outExtra?.view_once),
+        reply_to_id: outExtra?.reply_to_id || null,
+        reply_to_sender: outExtra?.reply_to_sender || "",
+        reply_to_body: outExtra?.reply_to_body || "",
+        mentions: outExtra?.mentions || mentionsFrom(body),
         viewed_at: null,
         recalled: false,
         reactions: {},
@@ -1903,42 +1978,16 @@ export default function RoomChat() {
   const askAi = useCallback(
     async (question: string) => {
       if (aiTyping) return;
-      const account = activeAiAccount(loadAiAccounts());
-      setAiAccount(account);
       const history = messagesRef.current.slice(-12).map((message) => ({
         role:
-          message.sender_name === account.name || message.sender_name === DEFAULT_AI_NAME
+          message.sender_name === aiName || message.sender_name === DEFAULT_AI_NAME
             ? ("assistant" as const)
             : ("user" as const),
         content:
-          message.kind === "voice"
-            ? "(pesan suara)"
-            : message.kind === "photo"
-              ? "(foto)"
-              : message.body,
+          message.kind === "voice" ? "(pesan suara)"
+            : message.kind === "photo" ? "(foto)" : message.body,
         name: message.sender_name,
       }));
-
-      if (account.apiKey) {
-        setAiTyping(true);
-        try {
-          const { reply } = await callAiFromBrowser(account, question, history);
-          await postMessage(account.name, reply, { sender_session: "ai" });
-        } catch (error) {
-          setStatus(error instanceof Error ? error.message : "AI gagal menjawab.");
-        } finally {
-          setAiTyping(false);
-        }
-        return;
-      }
-
-      if (!serverAiReady) {
-        setStatus(
-          "AI belum tersedia saat ini.",
-        );
-        return;
-      }
-
       setAiTyping(true);
       try {
         const response = await fetch(`${BASE_PATH}/api/ai`, {
@@ -1947,29 +1996,38 @@ export default function RoomChat() {
           body: JSON.stringify({ question, history }),
         });
         const data = (await response.json().catch(() => null)) as {
-          configured?: boolean;
-          reply?: string;
-          error?: string;
+          configured?: boolean; reply?: string; error?: string; name?: string;
         } | null;
         if (!response.ok || !data?.reply) {
           if (data && data.configured === false) setServerAiReady(false);
-          setStatus(
-            data?.error ||
-              "AI tidak bisa dihubungi. Coba lagi nanti.",
-          );
+          setStatus(data?.error || "AI belum tersedia saat ini.");
           return;
         }
-        await postMessage(account.name, data.reply.slice(0, 1000), { sender_session: "ai" });
+        if (data.name) setServerAiName(data.name);
+        await postMessage(data.name || aiName, data.reply.slice(0, 1000), { sender_session: "ai" });
       } catch {
-        setStatus(
-          "AI tidak bisa dihubungi. Coba lagi nanti.",
-        );
+        setStatus("AI tidak bisa dihubungi. Coba lagi nanti.");
       } finally {
         setAiTyping(false);
       }
     },
-    [aiTyping, postMessage, serverAiReady],
+    [aiTyping, postMessage, aiName],
   );
+
+  // Fondasi bot musik: catat antrean + balas status, belum memutar audio.
+  async function handlePlayCommand(query: string) {
+    if (!query) {
+      await postMessage("Muse Bot", musicQueue.length
+        ? `🎵 Antrean: ${musicQueue.map((q, i) => `${i + 1}. ${q}`).join(" • ")}`
+        : "🎵 Antrean kosong. Ketik .play judul lagu untuk menambah.", { sender_session: "bot" });
+      return;
+    }
+    const next = [...musicQueue, query].slice(0, 20);
+    setMusicQueue(next);
+    await postMessage("Muse Bot",
+      `🎵 Ditambahkan ke antrean #${next.length}: ${query}. Pemutar YouTube resmi menyusul, lagu belum diputar.`,
+      { sender_session: "bot" });
+  }
 
   function notifyTyping() {
     if (supabaseReady && channelRef.current) {
@@ -1987,11 +2045,19 @@ export default function RoomChat() {
     if (!body || !joinedRoom) return;
     setDraft("");
     setShowEmoji(false);
-    const sent = await postMessage(joinedName, body);
+    const reply = replyTo;
+    setReplyTo(null);
+    const sent = await postMessage(joinedName, body, reply ? {
+      reply_to_id: reply.id,
+      reply_to_sender: reply.sender_name,
+      reply_to_body: (decrypted[reply.id]?.body || reply.body).slice(0, 200),
+    } : undefined);
     if (!sent) {
       setDraft(body);
       return;
     }
+    const play = playCommandFrom(body);
+    if (play !== null && roomKind !== "dm") { void handlePlayCommand(play); return; }
     const question = aiQuestionFrom(body);
     if (question && roomKind === "dm") {
       setStatus("AI tidak dipakai di chat pribadi terenkripsi, agar isi chat tidak keluar ke penyedia AI.");
@@ -2007,8 +2073,15 @@ export default function RoomChat() {
         : "Orang Asing 2"
       : demoNames[account.id]?.trim() || account.name;
     setDemoDrafts((prev) => ({ ...prev, [account.id]: "" }));
-    const sent = await postMessage(senderName, body, { sender_session: account.id });
+    const reply = replyTo;
+    setReplyTo(null);
+    const sent = await postMessage(senderName, body, {
+      sender_session: account.id,
+      ...(reply ? { reply_to_id: reply.id, reply_to_sender: reply.sender_name, reply_to_body: reply.body.slice(0, 200) } : {}),
+    });
     if (!sent) return;
+    const play = playCommandFrom(body);
+    if (play !== null && roomKind !== "dm") { void handlePlayCommand(play); return; }
     const question = aiQuestionFrom(body);
     if (question) void askAi(question);
     else if (forceAi) void askAi(body);
@@ -2212,6 +2285,43 @@ export default function RoomChat() {
     setStatus("Backup terunduh.");
   }
 
+  function exportChatTxt() {
+    if (!joinedRoom) return;
+    const all = [
+      ...(anonymous ? anonHistorySegments.flatMap((segment) => segment.messages) : []),
+      ...messages,
+    ];
+    const lines = [
+      "Muse Chat - Export Chat",
+      `Room: ${roomTitle || joinedRoom} (${joinedRoom})`,
+      `Jenis: ${roomKind === "anon" ? "Anonymous" : roomKind === "dm" ? "Chat pribadi" : "Room grup"}`,
+      `Diekspor: ${new Date().toLocaleString("id-ID")}`,
+      `Jumlah pesan: ${all.length}`,
+      "=".repeat(60), "",
+    ];
+    let lastDay = "";
+    for (const m of all) {
+      const day = dayLabel(m.created_at);
+      if (day !== lastDay) { lines.push(`--- ${day} ---`, ""); lastDay = day; }
+      const who = m.sender_username ? `${m.sender_name} (@${m.sender_username})` : m.sender_name;
+      const body = decrypted[m.id]?.body || (isEncryptedValue(m.body) ? "[Pesan terenkripsi end-to-end]" : m.body);
+      const kind = m.recalled ? "[Pesan ditarik]"
+        : m.kind === "photo" ? `[Foto${m.view_once ? " sekali lihat" : ""}] ${body}`
+        : m.kind === "voice" ? `[Pesan suara ${m.audio_duration || 0} detik]` : body;
+      if (m.reply_to_sender) lines.push(`  ↩ Membalas ${m.reply_to_sender}: ${m.reply_to_body}`);
+      lines.push(`[${timeLabel(m.created_at)}] ${who}: ${kind}`);
+    }
+    lines.push("", "=".repeat(60), "Developers: sgtadwii");
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `export-chat-${joinedRoom}-${new Date().toISOString().slice(0, 10)}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setStatus("Export chat TXT terunduh.");
+  }
+
   function clearDemoRoom() {
     if (!joinedRoom) return;
     localStorage.removeItem(demoStorageKey(joinedRoom));
@@ -2260,19 +2370,22 @@ export default function RoomChat() {
   function renderBody(body: string) {
     const parts = body.split(/(@[a-z0-9_]{3,24})/gi);
     return parts.map((part, index) => {
-      if (/^@[a-z0-9_]{3,24}$/i.test(part) && part.toLowerCase() !== "@ai") {
+      if (/^@[a-z0-9_]{3,24}$/i.test(part) && !["@ai", "@muse", "@play"].includes(part.toLowerCase())) {
         const username = part.slice(1).toLowerCase();
         return (
           <button
             key={index}
             type="button"
-            className="mention-link"
+            className={username === profile.username ? "mention-link mention-me" : "mention-link"}
             title={`Chat pribadi dengan @${username}`}
             onClick={() => void startDm(username)}
           >
             {part}
           </button>
         );
+      }
+      if (/^@(ai|muse|play)$/i.test(part)) {
+        return <span key={index} className="mention-link mention-ai">{part}</span>;
       }
       return <span key={index}>{part}</span>;
     });
@@ -2377,7 +2490,7 @@ export default function RoomChat() {
               ([, names]) => names.length > 0,
             );
             return (
-              <div key={`${scrollKey}-${message.id}`} className="tg-message-wrap">
+              <div key={`${scrollKey}-${message.id}`} id={`msg-${message.id}`} className={highlightId === message.id ? "tg-message-wrap msg-highlight" : "tg-message-wrap"}>
                 {showDay ? (
                   <div className="tg-day-divider">
                     <span>{day}</span>
@@ -2399,6 +2512,15 @@ export default function RoomChat() {
                           <span className="username-tag">@{message.sender_username}</span>
                         ) : null}
                                               </strong>
+                    ) : null}
+                    {message.reply_to_sender ? (
+                      <button type="button" className="reply-quote" onClick={() => {
+                        const el = message.reply_to_id ? document.getElementById(`msg-${message.reply_to_id}`) : null;
+                        if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); setHighlightId(message.reply_to_id || ""); setTimeout(() => setHighlightId(""), 1600); }
+                      }}>
+                        <strong>{message.reply_to_sender}</strong>
+                        <span>{message.reply_to_body || "Pesan"}</span>
+                      </button>
                     ) : null}
                     {message.recalled ? (
                       <p className="recalled-text">🚫 Pesan ini ditarik</p>
@@ -2611,6 +2733,34 @@ export default function RoomChat() {
             ))}
           </div>
         ) : null}
+        {replyTo && !disabled ? (
+          <div className="reply-bar">
+            <span>↩ Membalas <strong>{replyTo.sender_name}</strong>: {(decrypted[replyTo.id]?.body || replyTo.body).slice(0, 80)}</span>
+            <button type="button" aria-label="Batal balas" onClick={() => setReplyTo(null)}>✕</button>
+          </div>
+        ) : null}
+        {(() => {
+          const match = value.match(/@([a-z0-9_]*)$/i);
+          if (!match || disabled || anonymous) return null;
+          const q = match[1].toLowerCase();
+          const candidates = [
+            { username: "muse", name: aiName },
+            { username: "ai", name: aiName },
+            { username: "play", name: "Muse Bot musik" },
+            ...online.filter((e) => e.username).map((e) => ({ username: e.username, name: e.name })),
+            ...messages.filter((m) => m.sender_username).map((m) => ({ username: m.sender_username || "", name: m.sender_name })),
+          ].filter((c, i, arr) => c.username && c.username !== profile.username && c.username.startsWith(q) && arr.findIndex((x) => x.username === c.username) === i).slice(0, 8);
+          if (!candidates.length) return null;
+          return (
+            <div className="mention-list" role="listbox" aria-label="Tag username">
+              {candidates.map((c) => (
+                <button key={c.username} type="button" onClick={() => onChange(value.replace(/@[a-z0-9_]*$/i, `@${c.username} `))}>
+                  <strong>@{c.username}</strong><span>{c.name}</span>
+                </button>
+              ))}
+            </div>
+          );
+        })()}
         <form className="wa-composer" onSubmit={onSubmit}>
           <div className="wa-input-pill">
             <button
@@ -2863,7 +3013,13 @@ export default function RoomChat() {
         </button>
       ) : null}
       <button type="button" onClick={() => { setMenuOpen(false); backupChat(); }}>
-        ⬇ Backup chat
+        ⬇ Backup chat (JSON)
+      </button>
+      <button type="button" onClick={() => { setMenuOpen(false); exportChatTxt(); }}>
+        📄 Export chat (TXT)
+      </button>
+      <button type="button" onClick={() => { setMenuOpen(false); void enableNotifications(); }}>
+        🔔 {notifPermission === "granted" ? "Notifikasi aktif" : "Aktifkan notifikasi"}
       </button>
       {!supabaseReady ? (
         <button type="button" onClick={() => { setMenuOpen(false); clearDemoRoom(); }}>
@@ -2940,8 +3096,11 @@ export default function RoomChat() {
   return (
     <main className={joinedRoom ? "wa-shell in-chat" : "wa-shell"}>
       {status ? (
-        <div className="wa-toast" role="status" onClick={() => setStatus("")}>
-          {status}
+        <div className="center-popup-backdrop" onClick={() => setStatus("")}>
+          <div className="center-popup" role="status" onClick={(event) => event.stopPropagation()}>
+            <p>{status}</p>
+            <button type="button" className="primary-btn" onClick={() => setStatus("")}>Oke</button>
+          </div>
         </div>
       ) : null}
 
@@ -3085,6 +3244,7 @@ export default function RoomChat() {
                 setHomePanel(homePanel === "profile" ? "" : "profile"),
                 homePanel === "profile",
               )}
+              {homeRow("🔔", "Notifikasi", notifPermission === "granted" ? "Aktif, pesan masuk muncul & berbunyi" : "Aktifkan agar pesan masuk muncul & berbunyi", () => void enableNotifications())}
             </nav>
 
             {homePanel === "room" ? (
@@ -3396,6 +3556,9 @@ export default function RoomChat() {
               ) : null}
             </div>
             <div className="msg-menu-actions">
+              <button type="button" onClick={() => { setReplyTo(actionMenu.message); setActionMenu(null); }}>
+                ↩ Balas pesan
+              </button>
               {actionMenu.mine &&
               !actionMenu.message.recalled &&
               ((anonymous && settings.anonAllowRecall) ||

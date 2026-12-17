@@ -36,8 +36,31 @@ sengaja **tidak ditautkan** dari tampilan publik; buka langsung lewat URL.
   berdampingan di browser yang sama, pesan tersimpan di `localStorage`
   dan sinkron antar-tab.
 - **AI diam-diam**: tidak ditampilkan di UI publik, tapi tetap bisa
-  dipanggil dengan menulis `@ai ...` di pesan bila sudah diatur di
-  `/admin`. Bila belum diatur, jawabannya singkat bahwa AI belum tersedia.
+  dipanggil dengan men-tag `@muse ...` atau `@ai ...` di pesan bila
+  sudah diatur admin. API key tersimpan di Supabase, dipanggil server.
+- **Reply chat**: tahan lama bubble, pilih **Balas pesan**, kutipan
+  pesan asal tampil di bubble balasan dan bisa diketuk untuk melompat
+  ke pesan asal.
+- **Tag @username**: ketik `@` di kotak ketik, daftar username yang
+  ada di room ini muncul (termasuk @muse/@ai/@play), pilih untuk
+  men-tag. Tag tampil menonjol, yang ditag dapat notifikasi.
+- **Notifikasi webapp/PWA**: aplikasi bisa dipasang sebagai webapp
+  (manifest + ikon + service worker). Aktifkan notifikasi dari menu
+  halaman awal; pesan masuk saat aplikasi terbuka/terpasang akan
+  muncul sebagai notifikasi dan berbunyi, terutama bila kamu ditag.
+  Batas jujur: notifikasi saat aplikasi tertutup total butuh push
+  server (Web Push + VAPID), belum termasuk.
+- **Popup pemberitahuan**: semua pemberitahuan (berhasil masuk room,
+  backup, profil tersimpan, dll) muncul sebagai popup melayang di
+  tengah, hilang sendiri atau ditutup tombol Oke.
+- **Export chat**: menu ⋮ ada **Backup chat (JSON)** dan
+  **Export chat (TXT)** berstruktur rapi (judul room, tanggal, baris
+  waktu/pengirim/isi, penanda foto/voice/terenkripsi).
+- **Fondasi bot musik**: perintah `.play judul` atau `@play judul`
+  dikenali di room, Muse Bot mencatat antrean dan membalas statusnya.
+  Lagu **belum diputar**; integrasi berikutnya memakai pemutar resmi
+  YouTube (iframe embed) sesuai aturan YouTube, bukan mengambil audio
+  saja. Antrean saat ini per browser/room sesi.
 - Tampilan ala WhatsApp: daftar percakapan, header chat dengan
   foto/nama/status, bubble pesan, kotak ketik pill dengan emoji 📎
   lampiran foto, tombol bulat mic/kirim, animasi pesan, pembatas
@@ -195,78 +218,71 @@ sudah tidak dipakai, dan dibiarkan di schema agar data lama tidak hilang.
 > persempit kebijakan per pengguna. Jangan pernah memakai `service_role`
 > key di frontend.
 
-## AI Agent (Muse AI)
+## AI Agent (tag @muse / @ai)
 
-Ada dua cara mengaktifkan AI. Jalur utama sesuai permintaan pengguna
-adalah halaman admin di browser; env server adalah cadangan.
+Catatan jujur: **Muse/Meta AI tidak menyediakan API key publik** untuk
+ditempel ke web ini. Yang bekerja adalah API key penyedia AI yang
+kompatibel OpenAI (Groq, Gemini, OpenRouter, OpenAI, dll). Nama AI
+bebas diatur admin, misalnya **Muse**, lalu pengguna men-tag
+`@muse pertanyaan` atau `@ai pertanyaan` di room dan AI menjawab di
+room itu. AI tidak dipakai di chat pribadi terenkripsi agar isi chat
+tidak keluar ke penyedia AI.
 
-### Cara utama: halaman Admin AI (/admin)
+### Konfigurasi langkah demi langkah
 
-1. Buka **`/admin`** langsung lewat URL dan **login akun admin** (buat
-   akun admin pertama bila belum ada). Halaman ini sengaja tidak
-   ditautkan dari tampilan publik. Aturan web diatur di bagian
-   **Aturan web** halaman yang sama.
-2. Tambah akun AI sebanyak yang kamu mau (**+ Tambah akun AI**), pilih
-   penyedia, isi label akun, **nama AI** (mis. Muse AI), **API key**
-   dari akunmu sendiri, lalu base URL dan model terisi otomatis dari
-   preset (boleh diubah manual).
-3. Klik **Simpan akun ini di browser**, lalu **Tes koneksi AI**.
-   Akun yang dipakai room adalah akun berlabel **Aktif di room**;
-   ganti lewat tombol **Jadikan aktif**.
-4. Pemakaian token tiap akun (prompt + jawaban + total, jumlah
-   panggilan, terakhir dipakai) tampil di kartu akun, hanya di
-   halaman admin ini. Angka berasal dari field `usage` respons
-   penyedia; bila penyedia tidak mengembalikannya, panggilan dihitung
-   tanpa token.
-5. Kembali ke chat room, masuk room, tulis `@ai halo`.
+1. Jalankan ulang `supabase/schema.sql` di Supabase SQL Editor.
+2. Di Vercel: Settings, Environment Variables, tambahkan
+   `SUPABASE_SERVICE_ROLE_KEY` (dari Supabase Dashboard, Project
+   Settings, API, service_role). **Jangan** beri awalan `NEXT_PUBLIC_`.
+   Lalu redeploy. Tanpa env ini server tidak bisa membaca API key AI
+   dari Supabase, jadi AI belum bisa menjawab.
+3. Buka `/admin` langsung lewat URL, login akun admin.
+4. Bagian **Akun AI di Supabase**: tambah akun, pilih preset penyedia
+   (Groq/Gemini/OpenRouter/OpenAI/custom), isi label, nama AI
+   (mis. Muse), API key, base URL, model. Klik **Simpan akun ini ke
+   Supabase**, **Jadikan aktif**, lalu **Tes koneksi AI**.
+5. Di room, tulis `@muse halo` atau `@ai halo`. AI menjawab sebagai
+   peserta room. Statistik token per akun tampil di /admin, dicatat
+   server dari respons penyedia.
 
-Konfigurasi itu disimpan di **localStorage browser perangkat admin** dan
-API dipanggil **langsung dari browser** dengan format chat completions
-yang kompatibel OpenAI (`POST {baseUrl}/chat/completions`).
-
-> **Peringatan keamanan:** API key tersimpan di browser perangkat ini dan
-> bisa dilihat siapa pun yang bisa membuka browser ini, termasuk lewat
-> DevTools. Hanya untuk pemakaian pribadi/demo di perangkat sendiri.
-> Jangan dipakai di komputer bersama, jangan bagikan key, dan gunakan
-> tombol **Hapus semua API key** di halaman /admin bila perangkat akan dipakai
-> orang lain. Konfigurasi hanya berlaku di browser itu; perangkat lain
-> perlu mengisi halaman admin sendiri. Sebagian penyedia juga bisa
-> memblokir panggilan langsung dari browser (CORS); bila itu terjadi,
-> UI akan mengatakannya dan jalur env server di bawah bisa jadi cadangan.
-
-Bila API key belum diisi, panggilan `@ai` dijawab singkat bahwa AI belum
-tersedia, tanpa menyebut halaman admin ke publik. Tidak ada jawaban
-pura-pura.
+API key tersimpan di tabel `cs_ai_accounts` Supabase, tertutup untuk
+pengguna biasa. Admin mengelolanya lewat RPC sesi admin; server
+membaca akun aktif memakai service role key. Konfigurasi lama di
+localStorage browser admin dimigrasikan otomatis ke Supabase saat
+admin login, lalu dihapus dari browser. Cadangan env server
+`AI_API_KEY`/`AI_MODEL`/`AI_BASE_URL`/`AI_NAME` tetap didukung bila
+akun Supabase kosong.
 
 ### Opsi penyedia AI gratis / freemium
 
-Preset di halaman /admin (dan format yang sama untuk env server):
-
-| Penyedia | Base URL | Contoh model | Catatan |
+| Penyedia | Base URL | Model contoh | Catatan |
 | --- | --- | --- | --- |
-| Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | Ada tier gratis dengan batas rate harian. |
-| Google AI Studio (Gemini) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.0-flash` | Ada tier gratis untuk model Gemini tertentu. |
-| OpenRouter | `https://openrouter.ai/api/v1` | model berakhiran `:free` | Beberapa model gratis dengan batas pemakaian. |
-| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` | Berbayar, tidak ada tier gratis reguler. |
+| Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | Ada tier gratis, batas bisa berubah. |
+| Google AI Studio (Gemini) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.0-flash` | Ada tier gratis model tertentu. |
+| OpenRouter | `https://openrouter.ai/api/v1` | `meta-llama/llama-3.3-70b-instruct:free` | Model `:free` bisa berubah. |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` | Berbayar. |
 
-Batas gratis, daftar model, dan syarat tiap penyedia **bisa berubah
-sewaktu-waktu** — cek halaman harga/dokumentasi resmi penyedia sebelum
-memakai, dan buat API key dari akunmu sendiri.
+## Tabel admin: pesan dan foto
 
-### Cara cadangan: env server (AI_API_KEY di Vercel)
+Di `/admin` ada navigasi bagian yang rapi dan responsif: Aturan web,
+Kendali data, **Tabel pesan**, **Tabel foto**, Akun AI, Admin lain.
+Tabel pesan menampilkan riwayat `cs_room_messages` dan bisa difilter
+per kategori (room grup/anonymous/chat pribadi) dan per kode room.
+Tabel foto menampilkan foto grup dan anonymous dengan pratinjau, asal
+room, pengirim, waktu, dan tombol hapus. Foto sekali lihat yang sudah
+dilihat datanya sudah terhapus, statusnya tampil apa adanya. Chat
+pribadi terenkripsi tampil sebagai ciphertext, admin tidak bisa
+membacanya.
 
-Bila API key di browser kosong, aplikasi mencoba route server
-[`app/api/ai/route.ts`](app/api/ai/route.ts) yang membaca env:
+## Rencana bot musik YouTube
 
-| Env | Wajib | Keterangan |
-| --- | --- | --- |
-| `AI_API_KEY` | Ya | API key penyedia AI. **Jangan** beri awalan `NEXT_PUBLIC_`. |
-| `AI_MODEL` | Tidak | Nama model. Default `gpt-4o-mini`. |
-| `AI_BASE_URL` | Tidak | Base URL API kompatibel OpenAI. Default `https://api.openai.com/v1`. |
-
-Di Vercel, isi env ini di **Settings > Environment Variables**, lalu
-**redeploy**. Jalur ini lebih aman untuk pemakaian publik karena key
-tidak pernah sampai ke browser, dan tidak kena batasan CORS penyedia.
+Fondasi perintah `.play`/`@play` sudah ada: bot mencatat antrean dan
+membalas status di room. Langkah berikutnya: panel pemutar memakai
+YouTube IFrame Player resmi, pencarian video lewat YouTube Data API
+(butuh API key Google), antrean bersama per room di Supabase, dan
+kontrol .skip/.stop/.queue. Pemutaran harus lewat pemutar resmi
+YouTube agar sesuai aturan layanan; mengambil audio saja tidak
+dilakukan.
 
 ## Deploy ke Vercel
 
@@ -295,7 +311,7 @@ app/
   page.tsx               Halaman utama = chat room
   room/page.tsx          Route lama /room, komponen yang sama
   components/RoomChat.tsx  UI + logika chat room dan pemanggilan AI
-  admin/page.tsx         Halaman admin: multi akun AI + token di browser
+  admin/page.tsx         Halaman admin: aturan, tabel pesan/foto, AI Supabase
   api/ai/route.ts        Route server AI agent (cadangan env AI_API_KEY)
 lib/
   supabase.ts            Klien Supabase opsional + deteksi konfigurasi

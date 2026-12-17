@@ -307,3 +307,43 @@ export function adminDeleteAnonHistory(username: string): Promise<number> {
 export function adminCleanupMessages(ttlHours: number): Promise<number> {
   return adminRpc<number>("cs_admin_cleanup_messages", { p_ttl_hours: ttlHours });
 }
+
+// --- API AI di Supabase + tabel pesan/foto admin ---
+// API key hanya keluar dari database lewat RPC sesi admin ini;
+// pengguna biasa tidak punya jalur membaca cs_ai_accounts.
+
+export type AdminMessageRow = {
+  id: string; room_code: string; sender_name: string; sender_username: string;
+  body: string; kind: string; view_once: boolean; viewed_at: string | null;
+  recalled: boolean; reply_to_sender: string; reply_to_body: string;
+  mentions: string[]; has_image: boolean; has_audio: boolean;
+  audio_duration: number; created_at: string; category: string;
+};
+export type AdminPhotoRow = {
+  id: string; room_code: string; sender_name: string; sender_username: string;
+  body: string; view_once: boolean; viewed_at: string | null;
+  image_data: string | null; created_at: string; category: string;
+};
+
+export async function fetchAdminAiAccounts(): Promise<unknown[]> {
+  const data = await adminRpc<unknown>("cs_admin_ai_list");
+  return Array.isArray(data) ? data : [];
+}
+export async function saveAdminAiAccounts(state: unknown): Promise<void> {
+  await adminRpc<boolean>("cs_admin_ai_save", { p_state: state });
+}
+export async function fetchAdminMessages(category: string, roomCode: string): Promise<AdminMessageRow[]> {
+  const data = await adminRpc<unknown>("cs_admin_messages", {
+    p_category: category, p_room_code: roomCode, p_limit: 200,
+  });
+  return Array.isArray(data) ? (data as AdminMessageRow[]) : [];
+}
+export async function fetchAdminPhotos(category: string): Promise<AdminPhotoRow[]> {
+  const data = await adminRpc<unknown>("cs_admin_photos", {
+    p_category: category, p_limit: 100,
+  });
+  return Array.isArray(data) ? (data as AdminPhotoRow[]) : [];
+}
+export function adminDeleteMessage(id: string): Promise<boolean> {
+  return adminRpc<boolean>("cs_admin_delete_message", { p_id: id });
+}

@@ -4,6 +4,9 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Muse Chat",
   description: "Chat room real-time: room berkode, anonymous acak, dan chat pribadi.",
+  manifest: "/manifest.webmanifest",
+  icons: { icon: "/icon-192.png", apple: "/icon-192.png" },
+  appleWebApp: { capable: true, title: "Muse Chat", statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = {
