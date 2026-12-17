@@ -308,26 +308,53 @@ membacanya.
 ## Kantor AI 3D (/kantor)
 
 Menu **🏢 Kantor AI 3D** di layar awal membuka halaman `/kantor`:
-gedung kantor bertingkat gaya rumah boneka 3D (CSS 3D isometrik,
-tanpa Three.js/WebGL agar ringan dan andal di HP; seret untuk
-memutar, tombol untuk zoom) berisi ruangan-ruangan per divisi.
-AI agent yang aktif tampil sebagai karakter beranimasi bekerja di
-ruangan penempatannya, lengkap dengan nama, @username, dan status
-🟢 Bekerja (baru dipakai menjawab di room dalam 10 menit terakhir)
-atau 🟡 Siaga. Klik karakter atau ruangan untuk info dan tombol
-men-tag AI itu di room Diskusi Bersama Admin. AI aktif yang belum
-ditempatkan tampil di lobi; AI nonaktif tidak tampil.
+lantai kantor isometrik orisinal (CSS/SVG ringan, tanpa
+Three.js/WebGL agar andal di HP; seret untuk memutar, tombol untuk
+zoom) dengan ruangan-ruangan bersekat dinding rendah dan sekat kaca
+per divisi, karpet berwarna, meja kerja berkomputer, kursi, sofa,
+tanaman, dan pohon di luar gedung. AI agent yang aktif duduk bekerja
+dengan animasi mengetik di ruangan penempatannya; label nama dan
+balon chat di atas kepalanya menunjukkan tugas, status, dan
+kebutuhannya, bergilir mengikuti status tugas dan pemakaian AI di
+room (🟢 Bekerja = baru dipakai menjawab dalam 10 menit terakhir,
+🟡 Siaga tetap bisa ditag). Satu AI bisa merangkap 2 divisi/ruangan
+sekaligus: tampil di kedua ruangan dengan penanda 🔀 merangkap.
+Klik karakter atau ruangan untuk info lengkap, daftar tugas, dan
+tombol men-tag AI itu di room Diskusi Bersama Admin. AI aktif yang
+belum ditempatkan tampil di lobi; AI nonaktif tidak tampil.
+
+**Kantor pelayanan**: pengguna menulis permintaan di panel
+🛎️ Kantor Pelayanan; permintaan masuk ke lobi dulu (disambut AI
+utama), diklasifikasi dengan kata kunci aturan admin, diteruskan ke
+divisi terkait, lalu ditangani AI agent yang bertugas di divisi itu
+(termasuk yang merangkap) lewat jalur `/api/ai` yang sama, dengan
+balon chat menunjukkan tahapnya: lobi menerima, diteruskan ke
+divisi, divisi mengerjakan, selesai. Bila divisi tujuan belum punya
+AI bertugas, petugas lobi yang menangani; bila belum ada AI aktif
+sama sekali, kantor jujur bilang belum bisa menangani.
 
 Admin mengatur semuanya dari `/admin` bagian **Kantor 3D**: judul,
 divisi (nama, ikon, warna, tambah/hapus), gedung (tambah/hapus,
-jumlah lantai), ruangan (nama, lantai, divisi, tambah/hapus), dan
-penempatan tiap AI agent ke ruangan plus jabatannya. Tata letak
-tersimpan di Supabase tabel `cs_office` lewat RPC sesi admin dan
-berubah realtime di halaman kantor. Publik hanya bisa membaca.
-Jalankan `supabase/update-2026-12-17-kantor3d.sql` sekali di SQL
-Editor; sebelum itu halaman kantor menampilkan tata letak bawaan.
+jumlah lantai), ruangan (nama, lantai, divisi, tambah/hapus),
+penempatan tiap AI agent ke ruangan utama plus ruangan kedua
+(merangkap) dan jabatannya, tugas tiap AI (judul, deskripsi, status
+antre/dikerjakan/menunggu/selesai, kebutuhan, tombol Selesaikan),
+dan aturan pengarahan pelayanan (nama layanan, divisi tujuan, kata
+kunci). Tata letak, tugas, dan aturan tersimpan sebagai satu dokumen
+JSON di Supabase tabel `cs_office` lewat RPC sesi admin dan berubah
+realtime di halaman kantor. Publik hanya bisa membaca. Jalankan
+`supabase/update-2026-12-17-kantor-tugas.sql` sekali di SQL Editor
+(aman diulang, tidak menghapus data dan tidak menimpa pengaturan
+admin); sebelum itu halaman kantor menampilkan tata letak bawaan.
 Kode kantor dimuat dinamis hanya saat `/kantor` dibuka, halaman
 utama tetap ringan.
+
+Batas jujur: ini 3D isometrik gaya rumah boneka yang bisa diputar
+terbatas, bukan dunia 3D bebas; karakter dan perabot adalah figur
+CSS beranimasi orisinal, bukan model 3D; klasifikasi pelayanan
+berdasarkan kata kunci aturan admin, bukan pemahaman bahasa penuh;
+status Bekerja berdasarkan pemakaian terakhir menjawab, bukan
+proses latar yang berjalan terus.
 
 ## Rencana bot musik YouTube
 
@@ -372,7 +399,7 @@ app/
   admin/OfficeAdmin.tsx  Editor gedung/divisi/ruangan/penempatan AI
   api/ai/route.ts        Route server AI agent (cadangan env AI_API_KEY)
 lib/
-  office.ts              Tata letak Kantor 3D, divisi, penempatan AI
+  office.ts              Tata letak Kantor 3D, divisi, penempatan/merangkap AI, tugas, pengarahan pelayanan
   supabase.ts            Klien Supabase opsional + deteksi konfigurasi
   ai-config.ts           Multi akun AI + statistik token localStorage
   profile.ts             Profil username/foto + deteksi negara

@@ -11,10 +11,12 @@ import type { AiAccount } from "@/lib/ai-config";
 import { saveOfficeLayoutRemote } from "@/lib/admin-auth";
 import {
   OFFICE_COLORS,
+  OFFICE_TASK_STATUS_LABEL,
   fetchOfficeLayout,
   newOfficeId,
   normalizeOfficeLayout,
   type OfficeLayout,
+  type OfficeTaskStatus,
 } from "@/lib/office";
 
 export default function OfficeAdmin({
@@ -60,7 +62,7 @@ export default function OfficeAdmin({
       onStatus(
         error instanceof Error
           ? error.message
-          : "Gagal menyimpan kantor 3D. Jalankan supabase/update-2026-12-17-kantor3d.sql di SQL Editor lalu coba lagi.",
+          : "Gagal menyimpan kantor 3D. Jalankan supabase/update-2026-12-17-kantor-tugas.sql di SQL Editor lalu coba lagi.",
       );
     } finally {
       setBusy(false);
@@ -84,9 +86,11 @@ export default function OfficeAdmin({
         Gedung, lantai, ruangan, divisi, dan penempatan AI agent diatur di sini, lalu tampil di{" "}
         <a href="/kantor" target="_blank" rel="noreferrer">halaman kantor 3D</a> untuk semua
         pengguna. AI yang nonaktif tidak tampil di kantor; AI aktif yang belum ditempatkan
-        tampil di lobi.
+        tampil di lobi. Satu AI bisa merangkap 2 divisi/ruangan sekaligus. Tugas AI dan
+        aturan pengarahan kantor pelayanan juga diatur di sini; balon chat di atas kepala
+        AI menunjukkan status dan kebutuhannya.
         {!fromDatabase
-          ? " Tata letak bawaan sedang ditampilkan: jalankan supabase/update-2026-12-17-kantor3d.sql di SQL Editor agar pengaturan bisa disimpan."
+          ? " Tata letak bawaan sedang ditampilkan: jalankan supabase/update-2026-12-17-kantor-tugas.sql di SQL Editor agar pengaturan bisa disimpan."
           : ""}
       </p>
 
@@ -409,10 +413,13 @@ export default function OfficeAdmin({
       ) : (
         <div className="office-admin-list">
           {accounts.map((account) => {
-            const placement = layout.placements.find(
+            const mine = layout.placements.filter(
               (p) => p.aiId === account.id || p.aiUsername === account.username,
             );
+            const placement = mine[0];
             const value = placement ? `${placement.buildingId}/${placement.roomId}` : "";
+            const second = mine[1];
+            const secondValue = second ? `${second.buildingId}/${second.roomId}` : "";
             return (
               <div key={account.id} className="office-admin-row">
                 <span className="office-admin-agent">
@@ -441,6 +448,7 @@ export default function OfficeAdmin({
                               roomId: option.roomId,
                               role: placement?.role || "",
                             },
+                            ...(second && secondValue !== option.value ? [second] : []),
                           ]
                         : rest,
                     });
@@ -461,18 +469,274 @@ export default function OfficeAdmin({
                     edit({
                       ...layout,
                       placements: layout.placements.map((p) =>
-                        p.aiId === account.id || p.aiUsername === account.username
+                        (p.aiId === account.id || p.aiUsername === account.username) &&
+                        `${p.buildingId}/${p.roomId}` === value
                           ? { ...p, role: event.target.value, aiId: account.id, aiUsername: account.username }
                           : p,
                       ),
                     })
                   }
                 />
+                <select
+                  aria-label={`Ruangan kedua (merangkap) untuk ${account.name}`}
+                  value={secondValue}
+                  disabled={!placement}
+                  onChange={(event) => {
+                    const option = roomOptions.find((item) => item.value === event.target.value);
+                    const mine = layout.placements.filter(
+                      (p) => p.aiId === account.id || p.aiUsername === account.username,
+                    );
+                    const rest = layout.placements.filter(
+                      (p) => p.aiId !== account.id && p.aiUsername !== account.username,
+                    );
+                    const first = mine.find((p) => `${p.buildingId}/${p.roomId}` === value) || mine[0];
+                    edit({
+                      ...layout,
+                      placements: [
+                        ...rest,
+                        ...(first ? [first] : []),
+                        ...(option && option.value !== value
+                          ? [{
+                              aiId: account.id,
+                              aiUsername: account.username,
+                              buildingId: option.buildingId,
+                              roomId: option.roomId,
+                              role: "Merangkap",
+                            }]
+                          : []),
+                      ],
+                    });
+                  }}
+                >
+                  <option value="">Tidak merangkap</option>
+                  {roomOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      Merangkap: {option.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             );
           })}
         </div>
       )}
+
+      <h3>Tugas AI agent (balon chat di atas kepala)</h3>
+      <p className="hint">
+        Judul, deskripsi, status, dan kebutuhan tiap tugas tampil di balon chat AI itu di
+        halaman kantor dan bergilir mengikuti statusnya. Tekan Selesai untuk menandai tugas
+        beres; jangan lupa Simpan kantor 3D ke Supabase agar tampil realtime.
+      </p>
+      {accounts.length === 0 ? (
+        <p className="hint">Belum ada akun AI. Tambahkan di bagian Akun AI di bawah.</p>
+      ) : (
+        accounts.map((account) => {
+          const tasks = layout.tasks.filter(
+            (task) => task.aiId === account.id || task.aiUsername === account.username,
+          );
+          const updateTask = (taskId: string, patch: Partial<(typeof tasks)[number]>) =>
+            edit({
+              ...layout,
+              tasks: layout.tasks.map((task) =>
+                task.id === taskId
+                  ? { ...task, ...patch, aiId: account.id, aiUsername: account.username }
+                  : task,
+              ),
+            });
+          return (
+            <div key={account.id} className="office-admin-tasks">
+              <h4>
+                {account.name} <small>@{account.username} • {tasks.length} tugas</small>
+              </h4>
+              {tasks.map((task) => (
+                <div key={task.id} className="office-admin-task">
+                  <div className="office-admin-row">
+                    <input
+                      aria-label="Judul tugas"
+                      placeholder="Judul tugas, mis. Menjawab pertanyaan pengguna"
+                      maxLength={80}
+                      value={task.title}
+                      onChange={(event) => updateTask(task.id, { title: event.target.value })}
+                    />
+                    <select
+                      aria-label="Status tugas"
+                      value={task.status}
+                      onChange={(event) =>
+                        updateTask(task.id, { status: event.target.value as OfficeTaskStatus })
+                      }
+                    >
+                      {(Object.keys(OFFICE_TASK_STATUS_LABEL) as OfficeTaskStatus[]).map((status) => (
+                        <option key={status} value={status}>
+                          {OFFICE_TASK_STATUS_LABEL[status]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <textarea
+                    aria-label="Deskripsi tugas"
+                    placeholder="Deskripsi tugas (boleh kosong)"
+                    maxLength={240}
+                    value={task.description}
+                    onChange={(event) => updateTask(task.id, { description: event.target.value })}
+                  />
+                  <div className="office-admin-row">
+                    <input
+                      aria-label="Kebutuhan AI"
+                      placeholder="Kebutuhan/permintaan AI, mis. Butuh API key baru"
+                      maxLength={120}
+                      value={task.need}
+                      onChange={(event) => updateTask(task.id, { need: event.target.value })}
+                    />
+                    {task.status !== "done" ? (
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        onClick={() => updateTask(task.id, { status: "done", need: "" })}
+                      >
+                        ✅ Selesaikan
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="mini-btn danger-btn"
+                      onClick={() =>
+                        edit({ ...layout, tasks: layout.tasks.filter((item) => item.id !== task.id) })
+                      }
+                    >
+                      Hapus tugas
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() =>
+                  edit({
+                    ...layout,
+                    tasks: [
+                      ...layout.tasks,
+                      {
+                        id: newOfficeId("tugas"),
+                        aiId: account.id,
+                        aiUsername: account.username,
+                        title: "Tugas baru",
+                        description: "",
+                        status: "doing",
+                        need: "",
+                      },
+                    ],
+                  })
+                }
+              >
+                + Tambah tugas untuk {account.name}
+              </button>
+            </div>
+          );
+        })
+      )}
+
+      <h3>Aturan pengarahan kantor pelayanan</h3>
+      <p className="hint">
+        Permintaan pengguna masuk ke lobi, lalu dicocokkan dengan kata kunci di bawah
+        (pisahkan dengan koma) dan diteruskan ke divisi terkait. AI yang bertugas di divisi
+        itu, termasuk yang merangkap, yang menangani. Tanpa kata kunci yang cocok,
+        permintaan diarahkan ke divisi pertama yang punya AI bertugas.
+      </p>
+      <div className="office-admin-list">
+        {layout.serviceRules.map((rule) => (
+          <div key={rule.id} className="office-admin-task">
+            <div className="office-admin-row">
+              <input
+                aria-label="Nama layanan"
+                placeholder="Nama layanan, mis. Bantuan akun"
+                maxLength={60}
+                value={rule.label}
+                onChange={(event) =>
+                  edit({
+                    ...layout,
+                    serviceRules: layout.serviceRules.map((item) =>
+                      item.id === rule.id ? { ...item, label: event.target.value } : item,
+                    ),
+                  })
+                }
+              />
+              <select
+                aria-label="Divisi tujuan"
+                value={rule.divisionId}
+                onChange={(event) =>
+                  edit({
+                    ...layout,
+                    serviceRules: layout.serviceRules.map((item) =>
+                      item.id === rule.id ? { ...item, divisionId: event.target.value } : item,
+                    ),
+                  })
+                }
+              >
+                {layout.divisions.map((division) => (
+                  <option key={division.id} value={division.id}>
+                    {division.icon} {division.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="mini-btn danger-btn"
+                onClick={() =>
+                  edit({
+                    ...layout,
+                    serviceRules: layout.serviceRules.filter((item) => item.id !== rule.id),
+                  })
+                }
+              >
+                Hapus aturan
+              </button>
+            </div>
+            <input
+              aria-label="Kata kunci layanan"
+              placeholder="Kata kunci, pisahkan koma: error, bug, tidak bisa"
+              key={rule.id + rule.keywords.join(",")}
+              defaultValue={rule.keywords.join(", ")}
+              onBlur={(event) =>
+                edit({
+                  ...layout,
+                  serviceRules: layout.serviceRules.map((item) =>
+                    item.id === rule.id
+                      ? {
+                          ...item,
+                          keywords: event.target.value
+                            .split(",")
+                            .map((word) => word.toLowerCase().trim())
+                            .filter(Boolean),
+                        }
+                      : item,
+                  ),
+                })
+              }
+            />
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="ghost-btn"
+        onClick={() =>
+          edit({
+            ...layout,
+            serviceRules: [
+              ...layout.serviceRules,
+              {
+                id: newOfficeId("layanan"),
+                divisionId: layout.divisions[0].id,
+                label: `Layanan ${layout.serviceRules.length + 1}`,
+                keywords: [],
+              },
+            ],
+          })
+        }
+      >
+        + Tambah aturan pengarahan
+      </button>
 
       <div className="admin-actions">
         <button type="button" className="primary-btn" disabled={busy || !dirty} onClick={() => void handleSave()}>

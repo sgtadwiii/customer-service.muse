@@ -266,11 +266,14 @@ export async function POST(request: Request) {
   let history: HistoryItem[] = [];
   let accountId = "";
   let tag = "";
+  let context = "";
   try {
-    const body = (await request.json()) as { question?: unknown; history?: unknown; accountId?: unknown; tag?: unknown };
+    const body = (await request.json()) as { question?: unknown; history?: unknown; accountId?: unknown; tag?: unknown; context?: unknown };
     question = typeof body.question === "string" ? body.question.trim().slice(0, 2000) : "";
     accountId = typeof body.accountId === "string" ? body.accountId.slice(0, 80) : "";
     tag = typeof body.tag === "string" ? body.tag.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24) : "";
+    // Konteks peran opsional, mis. divisi kantor pelayanan yang menangani.
+    context = typeof body.context === "string" ? body.context.trim().slice(0, 300) : "";
     if (Array.isArray(body.history)) {
       history = body.history
         .filter((item): item is HistoryItem =>
@@ -306,7 +309,8 @@ export async function POST(request: Request) {
         `Kamu adalah ${config.name}, peserta AI agent di dalam sebuah chat room. ` +
         "Jawab dalam bahasa Indonesia yang ramah dan ringkas, kecuali pengguna memakai bahasa lain. " +
         "Konteks obrolan room diberikan sebagai riwayat; nama pengirim manusia disebut di awal pesannya bila ada. " +
-        "Jangan mengaku sebagai manusia.",
+        "Jangan mengaku sebagai manusia." +
+        (context ? ` Konteks tugasmu saat ini: ${context}` : ""),
     },
     ...history.map((item) => ({
       role: item.role,

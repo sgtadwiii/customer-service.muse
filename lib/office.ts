@@ -52,11 +52,45 @@ export type OfficePlacement = {
   role: string;
 };
 
+export type OfficeTaskStatus = "todo" | "doing" | "waiting" | "done";
+
+/** Tugas satu AI agent, diatur admin; tampil di balon chat kantor. */
+export type OfficeTask = {
+  id: string;
+  /** Id akun AI di cs_ai_accounts. */
+  aiId: string;
+  /** Username AI pemilik tugas; cadangan pencocokan bila id berubah. */
+  aiUsername: string;
+  title: string;
+  description: string;
+  status: OfficeTaskStatus;
+  /** Kebutuhan/permintaan AI untuk tugas ini, mis. "Butuh API key baru". */
+  need: string;
+};
+
+export const OFFICE_TASK_STATUS_LABEL: Record<OfficeTaskStatus, string> = {
+  todo: "📋 Antre",
+  doing: "🔨 Sedang dikerjakan",
+  waiting: "⏳ Menunggu / butuh sesuatu",
+  done: "✅ Selesai",
+};
+
+/** Aturan pengarahan pelayanan: kata kunci permintaan -> divisi. */
+export type OfficeServiceRule = {
+  id: string;
+  divisionId: string;
+  /** Nama layanan tampil, mis. "Bantuan akun". */
+  label: string;
+  keywords: string[];
+};
+
 export type OfficeLayout = {
   title: string;
   buildings: OfficeBuilding[];
   divisions: OfficeDivision[];
   placements: OfficePlacement[];
+  tasks: OfficeTask[];
+  serviceRules: OfficeServiceRule[];
 };
 
 /** AI aktif dari /api/ai (publik: tanpa API key). */
@@ -106,6 +140,17 @@ export const DEFAULT_OFFICE_LAYOUT: OfficeLayout = {
     },
   ],
   placements: [],
+  tasks: [],
+  serviceRules: [
+    { id: "layanan-umum", divisionId: "div-layanan", label: "Bantuan & akun pengguna",
+      keywords: ["halo", "bantuan", "akun", "login", "password", "daftar", "username"] },
+    { id: "layanan-teknik", divisionId: "div-teknik", label: "Teknik & aplikasi",
+      keywords: ["error", "bug", "rusak", "website", "aplikasi", "kode", "server", "tidak bisa", "gagal"] },
+    { id: "layanan-kreatif", divisionId: "div-kreatif", label: "Desain & konten",
+      keywords: ["desain", "gambar", "poster", "konten", "video", "logo", "edit foto"] },
+    { id: "layanan-direksi", divisionId: "div-utama", label: "Kerja sama & bisnis",
+      keywords: ["kerja sama", "kerjasama", "proposal", "bisnis", "investasi", "sponsor"] },
+  ],
 };
 
 function cleanId(value: unknown, fallback: string): string {
@@ -188,11 +233,15 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
     const aiId = String(placement.aiId ?? "").slice(0, 80);
     const aiUsername = String(placement.aiUsername ?? "")
       .toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24);
-    const key = aiId || aiUsername;
-    if (!key || placedAi.has(key)) return;
+    const aiKey = aiId || aiUsername;
+    if (!aiKey) return;
     const building = buildings.find((b) => b.id === placement.buildingId);
     const room = building?.rooms.find((r) => r.id === placement.roomId);
     if (!building || !room) return;
+    // Satu AI boleh merangkap beberapa ruangan/divisi sekaligus;
+    // yang didedupe hanya penempatan persis sama.
+    const key = `${aiKey}@${building.id}/${room.id}`;
+    if (placedAi.has(key)) return;
     placedAi.add(key);
     placements.push({
       aiId,
@@ -203,11 +252,70 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
     });
   });
 
+  const tasksRaw = Array.isArray(value.tasks) ? value.tasks : [];
+  const tasks: OfficeTask[] = [];
+  const taskIds = new Set<string>();
+  tasksRaw.slice(0, 200).forEach((item, index) => {
+    const task = (item || {}) as Partial<OfficeTask>;
+    const aiId = String(task.aiId ?? "").slice(0, 80);
+    const aiUsername = String(task.aiUsername ?? "")
+      .toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24);
+    if (!aiId && !aiUsername) return;
+    let id = cleanId(task.id, `tugas-${index + 1}`);
+    while (taskIds.has(id)) id = `${id}-${index + 1}`;
+    taskIds.add(id);
+    const status: OfficeTaskStatus =
+      task.status === "doing" || task.status === "waiting" || task.status === "done"
+        ? task.status
+        : "todo";
+    tasks.push({
+      id,
+      aiId,
+      aiUsername,
+      title: cleanText(task.title, `Tugas ${index + 1}`, 80),
+      description: cleanText(task.description, "", 240),
+      status,
+      need: cleanText(task.need, "", 120),
+    });
+  });
+
+  const rulesRaw = Array.isArray(value.serviceRules) ? value.serviceRules : null;
+  const serviceRules: OfficeServiceRule[] = [];
+  if (rulesRaw) {
+    const ruleIds = new Set<string>();
+    rulesRaw.slice(0, 40).forEach((item, index) => {
+      const rule = (item || {}) as Partial<OfficeServiceRule>;
+      let id = cleanId(rule.id, `layanan-${index + 1}`);
+      while (ruleIds.has(id)) id = `${id}-${index + 1}`;
+      ruleIds.add(id);
+      const keywords = (Array.isArray(rule.keywords) ? rule.keywords : [])
+        .map((word) => String(word).toLowerCase().trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 30);
+      serviceRules.push({
+        id,
+        divisionId: divisionIds.has(String(rule.divisionId))
+          ? String(rule.divisionId)
+          : divisions[0].id,
+        label: cleanText(rule.label, `Layanan ${index + 1}`, 60),
+        keywords,
+      });
+    });
+  }
+
   return {
     title: cleanText(value.title, DEFAULT_OFFICE_LAYOUT.title),
     buildings,
     divisions,
     placements,
+    tasks,
+    // Data lama tanpa aturan memakai aturan bawaan yang dipetakan ke
+    // divisi yang ada; admin bisa mengubahnya di /admin.
+    serviceRules: rulesRaw
+      ? serviceRules
+      : DEFAULT_OFFICE_LAYOUT.serviceRules
+          .filter((rule) => divisionIds.has(rule.divisionId))
+          .map((rule) => ({ ...rule, keywords: [...rule.keywords] })),
   };
 }
 
@@ -326,22 +434,134 @@ export function placeAgents(
   const placed: PlacedAgent[] = [];
   const lobby: OfficeAiAgent[] = [];
   for (const agent of agents) {
-    const placement = layout.placements.find(
+    // Satu AI bisa merangkap 2 divisi/ruangan: tampil di semuanya.
+    const placements = layout.placements.filter(
       (item) =>
         (item.aiId && agent.id && item.aiId === agent.id) ||
         (item.aiUsername && item.aiUsername === agent.username),
     );
-    const building = placement
-      ? layout.buildings.find((b) => b.id === placement.buildingId)
-      : undefined;
-    const room = building?.rooms.find((r) => r.id === placement?.roomId);
-    if (!placement || !building || !room) {
-      lobby.push(agent);
-      continue;
+    let count = 0;
+    for (const placement of placements) {
+      const building = layout.buildings.find((b) => b.id === placement.buildingId);
+      const room = building?.rooms.find((r) => r.id === placement.roomId);
+      if (!building || !room) continue;
+      const division =
+        layout.divisions.find((d) => d.id === room.divisionId) || layout.divisions[0];
+      placed.push({ agent, building, room, division, role: placement.role });
+      count += 1;
     }
-    const division =
-      layout.divisions.find((d) => d.id === room.divisionId) || layout.divisions[0];
-    placed.push({ agent, building, room, division, role: placement.role });
+    if (count === 0) lobby.push(agent);
   }
   return { placed, lobby };
+}
+
+/** Divisi-divisi tempat satu AI bertugas (bisa merangkap 2 divisi). */
+export function agentDivisions(
+  layout: OfficeLayout,
+  placed: PlacedAgent[],
+  agent: OfficeAiAgent,
+): OfficeDivision[] {
+  const seen = new Map<string, OfficeDivision>();
+  for (const item of placed) {
+    if (item.agent.username === agent.username) seen.set(item.division.id, item.division);
+  }
+  return [...seen.values()];
+}
+
+export type ServiceRoute = {
+  division: OfficeDivision;
+  /** AI divisi yang menangani; null bila tidak ada AI aktif di divisi itu. */
+  agent: OfficeAiAgent | null;
+  ruleLabel: string;
+  matchedKeyword: string | null;
+};
+
+/**
+ * Klasifikasi permintaan pelayanan di lobi: cocokkan kata kunci aturan
+ * admin, arahkan ke divisi terkait, pilih AI agent yang bertugas di
+ * divisi itu (termasuk yang merangkap). Tanpa kecocokan, permintaan
+ * diarahkan ke divisi layanan pertama yang punya AI, atau divisi
+ * pertama; agent null berarti lobi yang menangani sendiri.
+ */
+export function routeServiceRequest(
+  layout: OfficeLayout,
+  placed: PlacedAgent[],
+  text: string,
+): ServiceRoute {
+  const lower = ` ${text.toLowerCase()} `;
+  let division: OfficeDivision | null = null;
+  let ruleLabel = "Layanan umum";
+  let matchedKeyword: string | null = null;
+  // Kata kunci terpanjang (paling spesifik) menang, agar kata umum
+  // seperti "tolong"/"halo" tidak mengalahkan "poster"/"tidak bisa".
+  let bestScore = 0;
+  for (const rule of layout.serviceRules) {
+    for (const word of rule.keywords) {
+      if (!word || !lower.includes(word) || word.length < bestScore) continue;
+      const target = layout.divisions.find((d) => d.id === rule.divisionId);
+      if (!target) continue;
+      bestScore = word.length;
+      division = target;
+      ruleLabel = rule.label;
+      matchedKeyword = word;
+    }
+  }
+  if (!division) {
+    const withAgent = layout.divisions.find((d) =>
+      placed.some((item) => item.division.id === d.id),
+    );
+    division = withAgent || layout.divisions[0];
+  }
+  const candidates = placed.filter((item) => item.division.id === division!.id);
+  const agent =
+    candidates.find((item) => item.agent.isPrimary)?.agent ||
+    candidates[0]?.agent ||
+    null;
+  return { division, agent, ruleLabel, matchedKeyword };
+}
+
+/** Semua tugas milik satu AI agent, urut: dikerjakan, menunggu, antre, selesai. */
+export function tasksForAgent(layout: OfficeLayout, agent: OfficeAiAgent): OfficeTask[] {
+  const order: Record<OfficeTaskStatus, number> = { doing: 0, waiting: 1, todo: 2, done: 3 };
+  return layout.tasks
+    .filter(
+      (task) =>
+        (task.aiId && agent.id && task.aiId === agent.id) ||
+        (task.aiUsername && task.aiUsername === agent.username),
+    )
+    .sort((a, b) => order[a.status] - order[b.status]);
+}
+
+/**
+ * Isi balon chat di atas kepala AI agent. Bisa lebih dari satu baris;
+ * halaman kantor menggilirnya tiap beberapa detik. Urutan prioritas:
+ * kebutuhan tugas yang menunggu, tugas yang sedang dikerjakan,
+ * antrean, tugas selesai terakhir, lalu status pemakaian di room.
+ */
+export function agentBubbleLines(
+  layout: OfficeLayout,
+  agent: OfficeAiAgent,
+  now = Date.now(),
+): string[] {
+  const tasks = tasksForAgent(layout, agent);
+  const waiting = tasks.find((task) => task.status === "waiting");
+  const doing = tasks.find((task) => task.status === "doing");
+  const todo = tasks.find((task) => task.status === "todo");
+  const done = tasks.find((task) => task.status === "done");
+  const lines: string[] = [];
+  if (waiting) {
+    lines.push(waiting.need ? `🙏 Butuh: ${waiting.need}` : `⏳ Menunggu: ${waiting.title}`);
+    lines.push(`Tugas: ${waiting.title}`);
+  }
+  if (doing) {
+    lines.push(`🔨 Sedang: ${doing.title}`);
+    if (doing.need) lines.push(`🙏 Butuh: ${doing.need}`);
+  }
+  if (!waiting && !doing && todo) lines.push(`📋 Antre: ${todo.title}`);
+  if (agentStatus(agent, now) === "working") {
+    lines.push("💬 Baru menjawab di room");
+  }
+  if (lines.length === 0 && done) lines.push(`✅ Selesai: ${done.title}`);
+  if (lines.length === 0) lines.push("🟡 Siaga, siap ditag 👋");
+  return lines.slice(0, 3);
 }

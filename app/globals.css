@@ -686,8 +686,10 @@ input::placeholder { color: var(--muted); }
 .ai-tag.primary { background: rgba(124, 58, 237, 0.2); }
 
 /* ===== Kantor 3D AI agent (/kantor) =====
-   CSS 3D isometrik ringan: perspective + rotateX/rotateY +
-   preserve-3d, tanpa WebGL. Seret scene untuk memutar gedung. */
+   Lantai kantor isometrik orisinal: ruangan bersekat dinding rendah
+   + sekat kaca, karpet berwarna per divisi, meja berkomputer, sofa,
+   tanaman, pohon di luar. CSS 3D ringan (perspective + rotateX/
+   rotateY + preserve-3d), tanpa WebGL; seret untuk memutar. */
 .office-page { width: min(1180px, 100%); margin: 0 auto; padding: 18px 14px 40px; }
 .office-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: start; justify-content: space-between; }
 .office-head h1 { margin: 0; font-size: 1.6rem; }
@@ -699,24 +701,40 @@ input::placeholder { color: var(--muted); }
   border: 1px solid var(--border); cursor: grab; touch-action: pan-y;
   background:
     radial-gradient(ellipse 70% 42% at 50% 0%, rgba(83, 189, 235, 0.28), transparent 70%),
-    linear-gradient(180deg, #16283a 0%, var(--panel) 62%, #123524 130%);
-  padding: 34px 12px 26px;
+    linear-gradient(180deg, #16283a 0%, var(--panel) 58%, #14532d 135%);
+  padding: 40px 12px 30px;
 }
 html[data-theme="light"] .office-viewport {
   background:
     radial-gradient(ellipse 70% 42% at 50% 0%, rgba(83, 189, 235, 0.35), transparent 70%),
-    linear-gradient(180deg, #bfe3f5 0%, #eef6fb 62%, #cdeeda 130%);
+    linear-gradient(180deg, #bfe3f5 0%, #eef6fb 58%, #bbf7d0 135%);
 }
 .office-viewport:active { cursor: grabbing; }
 .office-world { transform-style: preserve-3d; transition: transform 0.15s ease-out; }
 .office-buildings {
-  display: flex; flex-wrap: wrap; gap: 54px 64px;
+  display: flex; flex-wrap: wrap; gap: 58px 76px;
   justify-content: center; align-items: flex-end; transform-style: preserve-3d;
 }
 .office-building {
-  width: min(540px, 94vw); position: relative; transform-style: preserve-3d;
+  width: min(560px, 94vw); position: relative; transform-style: preserve-3d;
   filter: drop-shadow(26px 30px 18px rgba(0, 0, 0, 0.35));
 }
+/* Pohon di luar gedung: tajuk lingkaran bertumpuk + batang. */
+.office-tree { position: absolute; bottom: 6px; width: 44px; height: 96px; z-index: 3; pointer-events: none; }
+.office-tree.left { left: -34px; }
+.office-tree.right { right: -34px; transform: scale(0.85); }
+.office-tree::after {
+  content: ""; position: absolute; left: 50%; bottom: 0; width: 9px; height: 38px;
+  transform: translateX(-50%); border-radius: 4px;
+  background: linear-gradient(90deg, #7c5236, #a9744f);
+}
+.office-tree i {
+  position: absolute; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #4ade80, #15803d 72%);
+}
+.office-tree i:nth-child(1) { width: 44px; height: 44px; left: 0; top: 0; }
+.office-tree i:nth-child(2) { width: 34px; height: 34px; left: -6px; top: 26px; }
+.office-tree i:nth-child(3) { width: 34px; height: 34px; right: -6px; top: 26px; }
 .office-roof {
   height: 44px; margin: 0 -8px; display: grid; place-items: end center;
   background: linear-gradient(180deg, #7c5cd6, #4c3485);
@@ -726,98 +744,237 @@ html[data-theme="light"] .office-viewport {
   background: rgba(0, 0, 0, 0.35); color: #fff; font-weight: 800;
   border-radius: 8px 8px 0 0; padding: 3px 16px; letter-spacing: 0.04em;
 }
+/* Lempeng lantai dengan ketebalan sisi bawah. */
 .office-floor {
-  position: relative; display: flex; gap: 8px; padding: 10px 10px 10px 40px;
-  background: linear-gradient(180deg, var(--panel-soft), var(--panel));
-  border: 1px solid var(--border); border-top: 0;
-  box-shadow: inset 0 10px 14px -12px rgba(255, 255, 255, 0.35);
+  position: relative; display: flex; gap: 8px; padding: 12px 10px 16px 40px;
+  background:
+    repeating-linear-gradient(90deg, rgba(127,127,127,0.07) 0 2px, transparent 2px 46px),
+    linear-gradient(180deg, #f3e9d7, #e7d9c2);
+  border: 1px solid rgba(0,0,0,0.18); border-top: 0;
+  box-shadow: inset 0 12px 16px -14px rgba(255,255,255,0.8), 0 10px 0 -2px #c9b48f;
+  color: #2b2118;
+}
+html[data-theme="dark"] .office-floor {
+  background:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.05) 0 2px, transparent 2px 46px),
+    linear-gradient(180deg, #3a3f4a, #2c3038);
+  box-shadow: inset 0 12px 16px -14px rgba(255,255,255,0.25), 0 10px 0 -2px #1d2026;
+  color: var(--text);
 }
 .office-floor-label {
   position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
-  font-weight: 800; color: var(--muted); font-size: 0.8rem;
+  font-weight: 800; opacity: 0.55; font-size: 0.8rem;
   writing-mode: vertical-rl; letter-spacing: 0.14em;
 }
-.office-rooms { flex: 1; display: flex; flex-wrap: wrap; gap: 8px; }
+.office-rooms { flex: 1; display: flex; flex-wrap: wrap; gap: 10px; }
+/* Ruangan bersekat dinding rendah: dinding belakang + sisi miring. */
 .office-room {
   --division: #00a884;
-  flex: 1 1 150px; min-height: 132px; border-radius: 12px; padding: 7px 8px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--division) 22%, transparent), transparent 55%),
-    var(--bg);
-  border: 1px solid color-mix(in srgb, var(--division) 55%, var(--border));
-  border-top: 5px solid var(--division);
-  box-shadow: inset 0 -14px 18px -16px rgba(0, 0, 0, 0.55);
+  position: relative; flex: 1 1 168px; min-height: 196px;
+  border-radius: 6px 6px 12px 12px; padding: 26px 8px 10px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.35), transparent 42%);
+  border: 1px solid rgba(0,0,0,0.14);
+  box-shadow:
+    inset 0 14px 0 -4px color-mix(in srgb, var(--division) 34%, #fff),
+    inset 12px 0 0 -6px rgba(0,0,0,0.10),
+    inset -12px 0 0 -6px rgba(0,0,0,0.06),
+    0 6px 10px -8px rgba(0,0,0,0.5);
 }
-.office-room.empty-floor { display: grid; place-items: center; min-height: 64px; }
+html[data-theme="dark"] .office-room {
+  background: linear-gradient(180deg, rgba(255,255,255,0.08), transparent 42%);
+  border-color: rgba(255,255,255,0.14);
+  box-shadow:
+    inset 0 14px 0 -4px color-mix(in srgb, var(--division) 42%, #222),
+    inset 12px 0 0 -6px rgba(255,255,255,0.06),
+    inset -12px 0 0 -6px rgba(0,0,0,0.25),
+    0 6px 10px -8px rgba(0,0,0,0.7);
+}
+.office-room.empty-floor { display: grid; place-items: center; min-height: 72px; padding-top: 10px; }
+/* Karpet berwarna divisi di lantai ruangan. */
+.office-carpet {
+  position: absolute; left: 8%; right: 8%; bottom: 12px; height: 64px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center,
+    color-mix(in srgb, var(--division) 55%, transparent),
+    color-mix(in srgb, var(--division) 30%, transparent) 62%, transparent 74%);
+  transform: rotateX(58deg); pointer-events: none;
+}
+/* Sekat kaca di sisi ruangan. */
+.office-glass {
+  position: absolute; right: 5px; top: 30px; width: 34px; height: 74px;
+  border-radius: 4px; pointer-events: none;
+  background: linear-gradient(115deg, rgba(186,230,253,0.55), rgba(186,230,253,0.12) 55%, rgba(186,230,253,0.4));
+  border: 1px solid rgba(125,211,252,0.65);
+  transform: skewY(-7deg);
+}
+/* Sofa sudut ruangan. */
+.office-sofa {
+  position: absolute; left: 7px; bottom: 9px; width: 52px; height: 20px;
+  border-radius: 7px 7px 5px 5px; pointer-events: none;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--division) 65%, #fff), var(--division));
+  box-shadow: 0 4px 0 rgba(0,0,0,0.22);
+}
+.office-sofa::before {
+  content: ""; position: absolute; left: 3px; right: 3px; top: -11px; height: 14px;
+  border-radius: 7px 7px 3px 3px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--division) 45%, #fff), color-mix(in srgb, var(--division) 75%, #000));
+}
+.office-sofa i {
+  position: absolute; top: 3px; width: 20px; height: 13px; border-radius: 4px;
+  background: rgba(255,255,255,0.4);
+}
+.office-sofa i:first-child { left: 4px; }
+.office-sofa i:last-child { right: 4px; }
+/* Tanaman pot di sudut ruangan. */
+.office-plant { position: absolute; right: 9px; bottom: 8px; width: 26px; height: 40px; pointer-events: none; }
+.office-plant::after {
+  content: ""; position: absolute; left: 50%; bottom: 0; width: 16px; height: 13px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #c2703d, #96502a);
+  clip-path: polygon(0 0, 100% 0, 82% 100%, 18% 100%);
+}
+.office-plant i { position: absolute; border-radius: 50% 50% 50% 4px; background: radial-gradient(circle at 35% 30%, #4ade80, #166534); }
+.office-plant i:nth-child(1) { width: 15px; height: 22px; left: 5px; top: 0; transform: rotate(-8deg); }
+.office-plant i:nth-child(2) { width: 13px; height: 19px; left: 0; top: 7px; transform: rotate(-34deg); }
+.office-plant i:nth-child(3) { width: 13px; height: 19px; right: 0; top: 7px; transform: rotate(30deg); }
 .office-room-head {
-  width: 100%; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline;
-  background: none; border: 0; padding: 2px; color: var(--text); text-align: left;
+  position: relative; z-index: 2; width: 100%;
+  display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline;
+  background: none; border: 0; padding: 2px; color: inherit; text-align: left;
 }
 .office-room-name { font-weight: 800; font-size: 0.86rem; }
-.office-room-head small { color: var(--muted); font-size: 0.72rem; }
-.office-room-agents { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; padding-top: 4px; }
-.office-room-empty { font-size: 1.3rem; opacity: 0.4; padding: 18px 0 8px; }
+.office-room-head small { opacity: 0.65; font-size: 0.72rem; }
+.office-room-agents {
+  position: relative; z-index: 2;
+  display: flex; flex-wrap: wrap; gap: 2px; justify-content: center; padding-top: 2px;
+}
+.office-empty-desk { display: grid; justify-items: center; gap: 2px; padding: 34px 0 6px; opacity: 0.75; }
+.office-empty-desk small { font-size: 0.68rem; opacity: 0.7; }
 .office-entrance {
-  text-align: center; font-weight: 700; color: var(--muted); padding: 8px;
-  background: var(--panel); border: 1px solid var(--border); border-top: 0;
+  text-align: center; font-weight: 700; color: var(--muted); padding: 8px; margin-top: 10px;
+  background: var(--panel); border: 1px solid var(--border);
   border-radius: 0 0 14px 14px;
 }
 .office-lobby {
-  max-width: 760px; margin: 30px auto 0; padding: 12px 16px; text-align: center;
+  max-width: 760px; margin: 34px auto 0; padding: 14px 16px; text-align: center;
   border: 2px dashed var(--border); border-radius: 16px; background: var(--panel);
 }
 .office-lobby h2 { margin: 0 0 8px; font-size: 1rem; }
 .office-lobby-agents { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
 .office-ground {
-  height: 30px; margin: 18px auto 0; width: min(920px, 96%);
-  background: radial-gradient(ellipse at center, rgba(0, 168, 132, 0.4), transparent 70%);
+  height: 34px; margin: 20px auto 0; width: min(920px, 96%);
+  background: radial-gradient(ellipse at center, rgba(34,197,94,0.45), transparent 70%);
   transform: rotateX(68deg);
 }
+/* Karyawan AI: balon chat, label nama, figur duduk, meja komputer. */
 .office-agent {
   display: grid; justify-items: center; gap: 2px; padding: 4px 5px;
-  background: none; border: 0; border-radius: 12px; color: var(--text);
+  background: none; border: 0; border-radius: 12px; color: inherit;
+  max-width: 148px;
 }
 .office-agent:hover, .office-agent:focus-visible { background: rgba(127, 127, 127, 0.16); }
-.office-agent-figure { position: relative; width: 56px; height: 64px; display: block; }
+.office-bubble {
+  position: relative; z-index: 4; max-width: 138px;
+  background: #fff; color: #17202a; font-size: 0.68rem; font-weight: 650;
+  line-height: 1.3; text-align: center; overflow-wrap: anywhere;
+  border-radius: 10px; padding: 5px 8px;
+  box-shadow: 0 3px 8px rgba(0,0,0,0.28);
+  animation: officeBubbleIn 0.35s ease-out;
+}
+.office-bubble::after {
+  content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px;
+  background: #fff; transform: translateX(-50%) rotate(45deg);
+  box-shadow: 2px 2px 3px rgba(0,0,0,0.14);
+}
+@keyframes officeBubbleIn { from { opacity: 0; transform: translateY(4px) scale(0.94); } to { opacity: 1; transform: none; } }
+.office-name-label {
+  z-index: 4; display: inline-flex; align-items: center; gap: 5px;
+  background: rgba(10, 14, 20, 0.82); color: #fff;
+  font-size: 0.68rem; font-weight: 800; line-height: 1;
+  border-radius: 999px; padding: 4px 9px; margin-top: 7px;
+  max-width: 138px; overflow-wrap: anywhere;
+}
+.office-agent-dot {
+  flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b;
+}
+.office-agent-dot.working { background: #25d366; }
+.office-agent-figure { position: relative; width: 84px; height: 92px; display: block; margin-top: 3px; }
+.office-chair {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+  width: 40px; height: 46px; border-radius: 12px 12px 8px 8px;
+  background: linear-gradient(180deg, #475569, #1e293b);
+  box-shadow: inset 0 0 0 3px rgba(255,255,255,0.12);
+}
+.office-chair::after {
+  content: ""; position: absolute; left: 50%; bottom: -13px; width: 6px; height: 13px;
+  transform: translateX(-50%); background: #334155;
+}
 .office-agent-head {
-  position: absolute; left: 50%; top: 0; transform: translateX(-50%); z-index: 2;
+  position: absolute; left: 50%; top: 2px; transform: translateX(-50%); z-index: 2;
   width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
   color: #fff; font-weight: 800; font-size: 0.78rem;
-  border: 2px solid rgba(255, 255, 255, 0.75);
+  border: 2px solid rgba(255, 255, 255, 0.8);
+  box-shadow: inset 0 -9px 0 rgba(0,0,0,0.22);
   animation: officeBob 2.6s ease-in-out infinite;
 }
 .office-agent.working .office-agent-head { animation-duration: 1.1s; }
-.office-agent-dot {
-  position: absolute; right: -2px; bottom: -2px; width: 11px; height: 11px;
-  border-radius: 50%; border: 2px solid var(--panel); background: #f59e0b;
-}
-.office-agent-dot.working { background: #25d366; }
 .office-agent-body {
-  position: absolute; left: 50%; bottom: 9px; transform: translateX(-50%);
-  width: 42px; height: 30px; border-radius: 15px 15px 7px 7px;
-  display: grid; place-items: center; opacity: 0.92;
+  position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); z-index: 1;
+  width: 44px; height: 34px; border-radius: 16px 16px 8px 8px; opacity: 0.95;
   animation: officeSway 3.4s ease-in-out infinite;
 }
 .office-agent.working .office-agent-body { animation-duration: 1.4s; }
-.office-agent-typing { display: flex; gap: 3px; }
-.office-agent-typing i {
-  width: 5px; height: 5px; border-radius: 50%; background: #fff; opacity: 0.35;
+.office-agent-arm {
+  position: absolute; bottom: 27px; z-index: 3; width: 22px; height: 9px;
+  border-radius: 999px; opacity: 0.95;
 }
-.office-agent.working .office-agent-typing i { animation: officeTyping 0.9s ease-in-out infinite; }
-.office-agent.working .office-agent-typing i:nth-child(2) { animation-delay: 0.15s; }
-.office-agent.working .office-agent-typing i:nth-child(3) { animation-delay: 0.3s; }
-.office-agent-desk {
-  position: absolute; left: 0; right: 0; bottom: 0; height: 9px; border-radius: 4px;
-  background: linear-gradient(180deg, #a9744f, #7c5236);
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.3);
-}
+.office-agent-arm.left { left: 8px; transform: rotate(24deg); transform-origin: right center; }
+.office-agent-arm.right { right: 8px; transform: rotate(-24deg); transform-origin: left center; }
+.office-agent.working .office-agent-arm.left { animation: officeTypeL 0.55s ease-in-out infinite; }
+.office-agent.working .office-agent-arm.right { animation: officeTypeR 0.55s ease-in-out infinite reverse; }
 @keyframes officeBob { 0%, 100% { transform: translateX(-50%) translateY(0); } 50% { transform: translateX(-50%) translateY(-3px); } }
 @keyframes officeSway { 0%, 100% { transform: translateX(-50%) rotate(-1.6deg); } 50% { transform: translateX(-50%) rotate(1.6deg); } }
-@keyframes officeTyping { 0%, 100% { opacity: 0.3; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
-.office-agent-plate { display: grid; justify-items: center; max-width: 104px; line-height: 1.25; }
-.office-agent-plate strong { font-size: 0.78rem; overflow-wrap: anywhere; }
-.office-agent-plate small { color: var(--muted); font-size: 0.68rem; overflow-wrap: anywhere; }
-.office-agent-plate .office-agent-status.working { color: #25d366; font-weight: 700; }
+@keyframes officeTypeL { 0%, 100% { transform: rotate(24deg); } 50% { transform: rotate(13deg); } }
+@keyframes officeTypeR { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(-13deg); } }
+/* Meja kerja + monitor + keyboard. */
+.office-desk { position: absolute; left: 0; right: 0; bottom: 0; height: 58px; display: block; }
+.office-empty-desk .office-desk { position: relative; width: 84px; }
+.office-desk-top {
+  position: absolute; left: 0; right: 0; bottom: 14px; height: 12px; z-index: 2;
+  background: linear-gradient(180deg, #d9a066, #b07a45);
+  clip-path: polygon(4% 0, 96% 0, 100% 100%, 0 100%);
+  box-shadow: 0 3px 0 rgba(0,0,0,0.25);
+}
+.office-desk-leg { position: absolute; bottom: 0; width: 6px; height: 16px; background: #7c5236; }
+.office-desk-leg.left { left: 7px; }
+.office-desk-leg.right { right: 7px; }
+.office-monitor { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1; display: grid; justify-items: center; }
+.office-screen {
+  width: 40px; height: 27px; border-radius: 4px; padding: 4px 5px;
+  display: grid; align-content: start; gap: 3px;
+  background: linear-gradient(160deg, #0ea5e9, #1d4ed8);
+  border: 3px solid #111827;
+  box-shadow: 0 0 12px rgba(56,189,248,0.55);
+}
+.office-desk.empty .office-screen { background: linear-gradient(160deg, #334155, #0f172a); box-shadow: none; }
+.office-screen i { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.85); }
+.office-screen i:nth-child(1) { width: 78%; }
+.office-screen i:nth-child(2) { width: 55%; }
+.office-screen i:nth-child(3) { width: 66%; }
+.office-agent.working .office-screen i { animation: officeCode 1.2s ease-in-out infinite; }
+.office-agent.working .office-screen i:nth-child(2) { animation-delay: 0.2s; }
+.office-agent.working .office-screen i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes officeCode { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+.office-monitor-stand { width: 6px; height: 7px; background: #111827; }
+.office-keyboard {
+  position: absolute; left: 50%; bottom: 17px; transform: translateX(-50%) rotateX(38deg); z-index: 3;
+  width: 34px; height: 9px; border-radius: 3px;
+  background: repeating-linear-gradient(90deg, #e2e8f0 0 4px, #94a3b8 4px 5px);
+  border: 1px solid #64748b;
+}
+.office-agent-plate { display: grid; justify-items: center; max-width: 120px; line-height: 1.25; }
+.office-agent-plate small { opacity: 0.72; font-size: 0.68rem; overflow-wrap: anywhere; }
+.office-agent-plate .office-agent-status.working { color: #16a34a; font-weight: 800; opacity: 1; }
 .office-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .office-legend-chip {
   display: inline-flex; gap: 7px; align-items: center; padding: 6px 12px;
@@ -834,19 +991,38 @@ html[data-theme="light"] .office-viewport {
   color: var(--muted); font-size: 1rem; padding: 6px;
 }
 .office-info-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.office-info-tasks-title { margin: 14px 0 6px; font-size: 0.98rem; }
 .office-tag-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.office-task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.office-task {
+  display: grid; gap: 2px; padding: 9px 12px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--panel-soft); line-height: 1.45;
+}
+.office-task span { color: var(--muted); font-size: 0.9rem; }
+.office-task .office-task-need { color: #d97706; font-weight: 700; }
+.office-task.doing { border-left: 5px solid #25d366; }
+.office-task.waiting { border-left: 5px solid #f59e0b; }
+.office-task.todo { border-left: 5px solid #53bdeb; }
+.office-task.done { border-left: 5px solid #94a3b8; opacity: 0.75; }
 .office-tip { margin-top: 16px; }
+@media (max-width: 560px) {
+  .office-tree { display: none; }
+  .office-room { flex-basis: 148px; }
+  .office-bubble { max-width: 116px; font-size: 0.64rem; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .office-agent-head, .office-agent-body, .office-agent-typing i { animation: none !important; }
+  .office-agent-head, .office-agent-body, .office-agent-arm,
+  .office-screen i, .office-bubble { animation: none !important; }
   .office-world { transition: none; }
 }
 
 /* Editor Kantor 3D di /admin */
 .office-admin h3 { margin: 20px 0 8px; }
 .office-admin-title { display: grid; gap: 6px; font-weight: 700; max-width: 420px; }
-.office-admin input, .office-admin select {
+.office-admin input, .office-admin select, .office-admin textarea {
   background: var(--panel-soft); border: 1px solid var(--border);
-  border-radius: 10px; padding: 9px 12px; min-width: 0;
+  border-radius: 10px; padding: 9px 12px; min-width: 0; color: inherit;
+  font: inherit;
 }
 .office-admin-list { display: grid; gap: 8px; margin: 8px 0 12px; }
 .office-admin-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -861,3 +1037,33 @@ html[data-theme="light"] .office-viewport {
 .office-admin-floors input { width: 76px; }
 .office-admin-agent { flex: 1 1 170px; display: grid; }
 .office-admin-agent small { color: var(--muted); }
+/* Editor tugas AI agent di /admin */
+.office-admin-tasks {
+  border: 1px solid var(--border); border-radius: 14px; padding: 12px;
+  margin: 10px 0; display: grid; gap: 8px; background: var(--bg);
+}
+.office-admin-tasks h4 { margin: 0; }
+.office-admin-task {
+  display: grid; gap: 8px; padding: 10px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--panel);
+}
+.office-admin-task textarea { resize: vertical; min-height: 40px; }
+.office-admin-task .office-admin-row > select { flex: 1 1 190px; }
+
+/* Kantor pelayanan: form permintaan, tahap alur, jawaban petugas */
+.office-service { padding: 14px 16px; margin-bottom: 14px; }
+.office-service h2 { margin: 0 0 4px; font-size: 1.08rem; }
+.office-service p { margin: 0 0 10px; color: var(--muted); line-height: 1.5; }
+.office-service-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.office-service-form input {
+  flex: 1 1 260px; min-width: 0; padding: 11px 13px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--panel-soft); color: inherit; font: inherit;
+}
+.office-service-stages { margin: 12px 0 0; padding-left: 22px; display: grid; gap: 5px; line-height: 1.5; }
+.office-service-answer {
+  margin-top: 12px; padding: 11px 13px; border-radius: 12px;
+  border: 1px solid var(--border); border-left: 5px solid #25d366;
+  background: var(--panel-soft); line-height: 1.55; white-space: pre-wrap;
+}
+.office-service-answer p { margin: 4px 0 0; color: inherit; }
+.office-agent-plate .office-merangkap { color: #d97706; font-weight: 800; opacity: 1; }

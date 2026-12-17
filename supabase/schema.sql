@@ -1266,7 +1266,9 @@ select
 
 -- ============================================================
 -- Kantor 3D AI agent (halaman /kantor): gedung bertingkat,
--- ruangan per divisi, penempatan AI agent diatur admin.
+-- ruangan per divisi, penempatan AI agent (boleh merangkap
+-- 2 divisi), tugas AI, dan aturan pengarahan kantor pelayanan
+-- diatur admin.
 -- Tata letak disimpan satu dokumen JSON di cs_office; publik
 -- hanya membaca, penulisan wajib sesi admin lewat RPC.
 -- Aman dijalankan ulang, tidak menghapus data.
@@ -1319,7 +1321,18 @@ values ('global', '{
       ]
     }
   ],
-  "placements": []
+  "placements": [],
+  "tasks": [],
+  "serviceRules": [
+    {"id": "layanan-umum", "divisionId": "div-layanan", "label": "Bantuan & akun pengguna",
+     "keywords": ["halo", "bantuan", "akun", "login", "password", "daftar", "username"]},
+    {"id": "layanan-teknik", "divisionId": "div-teknik", "label": "Teknik & aplikasi",
+     "keywords": ["error", "bug", "rusak", "website", "aplikasi", "kode", "server", "tidak bisa", "gagal"]},
+    {"id": "layanan-kreatif", "divisionId": "div-kreatif", "label": "Desain & konten",
+     "keywords": ["desain", "gambar", "poster", "konten", "video", "logo", "edit foto"]},
+    {"id": "layanan-direksi", "divisionId": "div-utama", "label": "Kerja sama & bisnis",
+     "keywords": ["kerja sama", "kerjasama", "proposal", "bisnis", "investasi", "sponsor"]}
+  ]
 }'::jsonb)
 on conflict (key) do nothing;
 
