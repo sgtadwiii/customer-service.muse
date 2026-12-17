@@ -723,7 +723,7 @@ begin
     delete from public.cs_room_messages where room_code like 'ANON-%';
     get diagnostics v_count = row_count;
     delete from public.cs_rooms where code like 'ANON-%';
-    delete from public.cs_anon_queue;
+    delete from public.cs_anon_queue where true;
   else
     delete from public.cs_room_messages
     where room_code in (
@@ -818,7 +818,7 @@ returns boolean language plpgsql security definer set search_path = public as $$
 declare item jsonb; v_active text := coalesce(p_state->>'activeId','');
 begin
   if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return false; end if;
-  delete from public.cs_ai_accounts;
+  delete from public.cs_ai_accounts where true;
   for item in select * from jsonb_array_elements(coalesce(p_state->'accounts','[]'::jsonb)) loop
     insert into public.cs_ai_accounts(id,label,name,api_key,base_url,model,is_active,usage,updated_at)
     values (item->>'id', coalesce(nullif(item->>'label',''),'Akun AI'),

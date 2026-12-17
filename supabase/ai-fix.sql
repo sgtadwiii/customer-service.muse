@@ -1,9 +1,10 @@
--- Perbaikan khusus simpan AI di /admin.
+-- Perbaikan khusus simpan AI di /admin + hapus riwayat anonymous.
 -- Jalankan file ini saja di Supabase Dashboard > SQL Editor bila
--- simpan akun AI error. Aman dijalankan ulang, tidak menghapus data,
--- dan tidak menyentuh tabel chat/admin lain. Syarat: login admin
--- sudah bisa (tabel cs_admins/cs_admin_sessions dan fungsi
--- cs_admin_verify dari schema.sql sudah ada).
+-- simpan akun AI error 21000 (DELETE requires a WHERE clause).
+-- Aman dijalankan ulang dan tidak menghapus data: file ini hanya
+-- membuat ulang fungsi-fungsinya dengan DELETE ... WHERE true.
+-- Syarat: login admin sudah bisa (tabel cs_admins/cs_admin_sessions
+-- dan fungsi cs_admin_verify dari schema.sql sudah ada).
 
 create table if not exists public.cs_ai_accounts (
   id text primary key,
@@ -34,7 +35,7 @@ returns boolean language plpgsql security definer set search_path = public as $$
 declare item jsonb; v_active text := coalesce(p_state->>'activeId','');
 begin
   if public.cs_admin_verify(coalesce(p_token_hash,'')) is null then return false; end if;
-  delete from public.cs_ai_accounts;
+  delete from public.cs_ai_accounts where true;
   for item in select * from jsonb_array_elements(coalesce(p_state->'accounts','[]'::jsonb)) loop
     insert into public.cs_ai_accounts(id,label,name,api_key,base_url,model,is_active,usage,updated_at)
     values (item->>'id', coalesce(nullif(item->>'label',''),'Akun AI'),
@@ -55,6 +56,61 @@ revoke all on function public.cs_admin_ai_save(text,jsonb) from public;
 grant execute on function public.cs_admin_ai_list(text) to anon, authenticated;
 grant execute on function public.cs_admin_ai_save(text,jsonb) to anon, authenticated;
 
+-- Fungsi kedua yang kena error 21000 yang sama: hapus riwayat
+-- anonymous di admin (delete antrean tanpa WHERE). Dibuat ulang di
+-- sini supaya sekali Run file ini, dua-duanya beres tanpa perlu
+-- menjalankan schema.sql penuh. Definisi sama persis dengan
+-- schema.sql terbaru; menjalankan file ini tidak menghapus riwayat
+-- apa pun, penghapusan hanya terjadi saat admin menekan tombolnya.
+create or replace function public.cs_admin_delete_anon_history(
+  p_token_hash text,
+  p_username text default null
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count integer;
+begin
+  if public.cs_admin_verify(coalesce(p_token_hash, '')) is null then
+    return -1;
+  end if;
+  if p_username is null or p_username = '' then
+    delete from public.cs_room_messages where room_code like 'ANON-%';
+    get diagnostics v_count = row_count;
+    delete from public.cs_rooms where code like 'ANON-%';
+    delete from public.cs_anon_queue where true;
+  else
+    delete from public.cs_room_messages
+    where room_code in (
+      select room_code from public.cs_anon_queue
+      where username = p_username and room_code is not null
+    );
+    get diagnostics v_count = row_count;
+    delete from public.cs_rooms
+    where code in (
+      select room_code from public.cs_anon_queue
+      where username = p_username and room_code is not null
+    );
+    delete from public.cs_anon_queue where username = p_username;
+  end if;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.cs_admin_delete_anon_history(text, text) from public;
+grant execute on function public.cs_admin_delete_anon_history(text, text) to anon, authenticated;
+
 -- Muat ulang cache skema PostgREST agar fungsi baru langsung
 -- dikenali API (tanpa ini simpan AI bisa gagal PGRST202).
 notify pgrst, 'reload schema';
+
+-- Cek hasil: dua-duanya harus true. Kalau ada yang false, fungsi
+-- lama belum terganti, jalankan ulang seluruh file ini.
+select
+  pg_get_functiondef('public.cs_admin_ai_save(text,jsonb)'::regprocedure)
+    like '%delete from public.cs_ai_accounts where true%' as simpan_ai_sudah_diperbaiki,
+  pg_get_functiondef('public.cs_admin_delete_anon_history(text,text)'::regprocedure)
+    like '%delete from public.cs_anon_queue where true%' as hapus_anon_sudah_diperbaiki;
