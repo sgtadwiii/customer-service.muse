@@ -66,6 +66,8 @@ export type OfficeTask = {
   status: OfficeTaskStatus;
   /** Kebutuhan/permintaan AI untuk tugas ini, mis. "Butuh API key baru". */
   need: string;
+  /** Kapan tugas ditandai selesai (ISO); null untuk data lama. */
+  completedAt: string | null;
 };
 
 export const OFFICE_TASK_STATUS_LABEL: Record<OfficeTaskStatus, string> = {
@@ -84,6 +86,13 @@ export type OfficeServiceRule = {
   keywords: string[];
 };
 
+/** Pengaturan meeting bawaan dari admin (peserta + topik awal). */
+export type OfficeMeetingDefaults = {
+  topic: string;
+  /** Username AI peserta bawaan; kosong = semua AI aktif. */
+  participantUsernames: string[];
+};
+
 export type OfficeLayout = {
   title: string;
   buildings: OfficeBuilding[];
@@ -91,7 +100,12 @@ export type OfficeLayout = {
   placements: OfficePlacement[];
   tasks: OfficeTask[];
   serviceRules: OfficeServiceRule[];
+  meeting: OfficeMeetingDefaults;
 };
+
+/** Kode room chat diskusi kantor (room biasa, dibuat otomatis). */
+export const OFFICE_DISCUSSION_ROOM_CODE = "KANTOR-AI";
+export const OFFICE_DISCUSSION_ROOM_TITLE = "Diskusi Kantor AI";
 
 /** AI aktif dari /api/ai (publik: tanpa API key). */
 export type OfficeAiAgent = {
@@ -141,6 +155,7 @@ export const DEFAULT_OFFICE_LAYOUT: OfficeLayout = {
   ],
   placements: [],
   tasks: [],
+  meeting: { topic: "", participantUsernames: [] },
   serviceRules: [
     { id: "layanan-umum", divisionId: "div-layanan", label: "Bantuan & akun pengguna",
       keywords: ["halo", "bantuan", "akun", "login", "password", "daftar", "username"] },
@@ -276,6 +291,11 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
       description: cleanText(task.description, "", 240),
       status,
       need: cleanText(task.need, "", 120),
+      completedAt:
+        status === "done" && typeof task.completedAt === "string" &&
+        Number.isFinite(Date.parse(task.completedAt))
+          ? new Date(task.completedAt).toISOString()
+          : null,
     });
   });
 
@@ -303,6 +323,20 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
     });
   }
 
+  const meetingRaw = (value.meeting && typeof value.meeting === "object"
+    ? value.meeting
+    : {}) as Partial<OfficeMeetingDefaults>;
+  const meeting: OfficeMeetingDefaults = {
+    topic: cleanText(meetingRaw.topic, "", 160),
+    participantUsernames: Array.from(new Set(
+      (Array.isArray(meetingRaw.participantUsernames)
+        ? meetingRaw.participantUsernames
+        : [])
+        .map((name) => String(name).toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24))
+        .filter(Boolean),
+    )).slice(0, 24),
+  };
+
   return {
     title: cleanText(value.title, DEFAULT_OFFICE_LAYOUT.title),
     buildings,
@@ -316,6 +350,7 @@ export function normalizeOfficeLayout(raw: unknown): OfficeLayout {
       : DEFAULT_OFFICE_LAYOUT.serviceRules
           .filter((rule) => divisionIds.has(rule.divisionId))
           .map((rule) => ({ ...rule, keywords: [...rule.keywords] })),
+    meeting,
   };
 }
 
@@ -564,4 +599,42 @@ export function agentBubbleLines(
   if (lines.length === 0 && done) lines.push(`✅ Selesai: ${done.title}`);
   if (lines.length === 0) lines.push("🟡 Siaga, siap ditag 👋");
   return lines.slice(0, 3);
+}
+
+export type OfficeAgentDisplayStatus = "working" | "standby" | "rest";
+
+export const OFFICE_AGENT_STATUS_LABEL: Record<OfficeAgentDisplayStatus, string> = {
+  working: "Bekerja",
+  standby: "Siaga",
+  rest: "Rehat",
+};
+
+/**
+ * Status tampil panel tim, jujur dari data yang ada: Bekerja bila AI
+ * baru menjawab di room (10 menit) atau punya tugas sedang dikerjakan;
+ * Siaga bila ada tugas antre/menunggu; Rehat bila tidak keduanya.
+ */
+export function agentDisplayStatus(
+  layout: OfficeLayout,
+  agent: OfficeAiAgent,
+  now = Date.now(),
+): OfficeAgentDisplayStatus {
+  const tasks = tasksForAgent(layout, agent);
+  if (agentStatus(agent, now) === "working" || tasks.some((t) => t.status === "doing")) {
+    return "working";
+  }
+  if (tasks.some((t) => t.status === "waiting" || t.status === "todo")) return "standby";
+  return "rest";
+}
+
+/** Ruangan rapat: nama mengandung rapat/meeting, cadangan ruangan pertama. */
+export function findMeetingRoom(
+  layout: OfficeLayout,
+): { building: OfficeBuilding; room: OfficeRoom } | null {
+  for (const building of layout.buildings) {
+    const room = building.rooms.find((item) => /rapat|meeting/i.test(item.name));
+    if (room) return { building, room };
+  }
+  const building = layout.buildings[0];
+  return building?.rooms[0] ? { building, room: building.rooms[0] } : null;
 }

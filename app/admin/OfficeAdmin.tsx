@@ -62,7 +62,7 @@ export default function OfficeAdmin({
       onStatus(
         error instanceof Error
           ? error.message
-          : "Gagal menyimpan kantor 3D. Jalankan supabase/update-2026-12-17-kantor-tugas.sql di SQL Editor lalu coba lagi.",
+          : "Gagal menyimpan kantor 3D. Jalankan supabase/update-2026-12-17-kantor-dasbor.sql di SQL Editor lalu coba lagi.",
       );
     } finally {
       setBusy(false);
@@ -87,10 +87,11 @@ export default function OfficeAdmin({
         <a href="/kantor" target="_blank" rel="noreferrer">halaman kantor 3D</a> untuk semua
         pengguna. AI yang nonaktif tidak tampil di kantor; AI aktif yang belum ditempatkan
         tampil di lobi. Satu AI bisa merangkap 2 divisi/ruangan sekaligus. Tugas AI dan
-        aturan pengarahan kantor pelayanan juga diatur di sini; balon chat di atas kepala
-        AI menunjukkan status dan kebutuhannya.
+        aturan pengarahan kantor pelayanan, serta peserta dan topik meeting bawaan juga
+        diatur di sini; balon chat di atas kepala AI menunjukkan status dan kebutuhannya.
+        Diskusi kantor memakai room chat KANTOR-AI yang dibuat otomatis.
         {!fromDatabase
-          ? " Tata letak bawaan sedang ditampilkan: jalankan supabase/update-2026-12-17-kantor-tugas.sql di SQL Editor agar pengaturan bisa disimpan."
+          ? " Tata letak bawaan sedang ditampilkan: jalankan supabase/update-2026-12-17-kantor-dasbor.sql di SQL Editor agar pengaturan bisa disimpan."
           : ""}
       </p>
 
@@ -561,9 +562,15 @@ export default function OfficeAdmin({
                     <select
                       aria-label="Status tugas"
                       value={task.status}
-                      onChange={(event) =>
-                        updateTask(task.id, { status: event.target.value as OfficeTaskStatus })
-                      }
+                      onChange={(event) => {
+                        const status = event.target.value as OfficeTaskStatus;
+                        updateTask(task.id, {
+                          status,
+                          completedAt: status === "done"
+                            ? task.completedAt || new Date().toISOString()
+                            : null,
+                        });
+                      }}
                     >
                       {(Object.keys(OFFICE_TASK_STATUS_LABEL) as OfficeTaskStatus[]).map((status) => (
                         <option key={status} value={status}>
@@ -591,7 +598,9 @@ export default function OfficeAdmin({
                       <button
                         type="button"
                         className="mini-btn"
-                        onClick={() => updateTask(task.id, { status: "done", need: "" })}
+                        onClick={() => updateTask(task.id, {
+                          status: "done", need: "", completedAt: new Date().toISOString(),
+                        })}
                       >
                         ✅ Selesaikan
                       </button>
@@ -624,6 +633,7 @@ export default function OfficeAdmin({
                         description: "",
                         status: "doing",
                         need: "",
+                        completedAt: null,
                       },
                     ],
                   })
@@ -634,6 +644,65 @@ export default function OfficeAdmin({
             </div>
           );
         })
+      )}
+
+      <h3>Meeting ruang rapat (peserta & topik bawaan)</h3>
+      <p className="hint">
+        Peserta dan topik ini terisi otomatis di panel meeting halaman kantor; pengguna
+        tetap bisa mengubahnya sebelum memulai. Saat meeting berjalan, peserta berkumpul
+        di ruangan bernama mengandung "rapat"/"meeting", menanggapi topik bergiliran,
+        diskusinya di room Diskusi Kantor AI (KANTOR-AI), dan kesimpulannya bisa disimpan
+        sebagai catatan meeting.
+      </p>
+      <label className="office-admin-title">
+        Topik meeting bawaan
+        <input
+          value={layout.meeting.topic}
+          maxLength={160}
+          placeholder="Mis. Rencana fitur dan prioritas minggu ini"
+          onChange={(event) =>
+            edit({ ...layout, meeting: { ...layout.meeting, topic: event.target.value } })
+          }
+        />
+      </label>
+      {accounts.length === 0 ? (
+        <p className="hint">Belum ada akun AI. Tambahkan di bagian Akun AI di bawah.</p>
+      ) : (
+        <div className="office-admin-list">
+          {accounts.map((account) => {
+            const checked = layout.meeting.participantUsernames.includes(account.username);
+            return (
+              <label key={account.id} className="office-admin-row">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() =>
+                    edit({
+                      ...layout,
+                      meeting: {
+                        ...layout.meeting,
+                        participantUsernames: checked
+                          ? layout.meeting.participantUsernames.filter(
+                              (name) => name !== account.username,
+                            )
+                          : [...layout.meeting.participantUsernames, account.username],
+                      },
+                    })
+                  }
+                />
+                <span className="office-admin-agent">
+                  <strong>{account.name}</strong>
+                  <small>
+                    @{account.username} • {account.isActive ? "peserta bawaan meeting" : "nonaktif, tidak tampil di kantor"}
+                  </small>
+                </span>
+              </label>
+            );
+          })}
+          <p className="hint">
+            Tidak ada yang dipilih = semua AI aktif jadi peserta bawaan.
+          </p>
+        </div>
       )}
 
       <h3>Aturan pengarahan kantor pelayanan</h3>

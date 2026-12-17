@@ -307,54 +307,75 @@ membacanya.
 
 ## Kantor AI 3D (/kantor)
 
-Menu **🏢 Kantor AI 3D** di layar awal membuka halaman `/kantor`:
-lantai kantor isometrik orisinal (CSS/SVG ringan, tanpa
-Three.js/WebGL agar andal di HP; seret untuk memutar, tombol untuk
-zoom) dengan ruangan-ruangan bersekat dinding rendah dan sekat kaca
-per divisi, karpet berwarna, meja kerja berkomputer, kursi, sofa,
-tanaman, dan pohon di luar gedung. AI agent yang aktif duduk bekerja
-dengan animasi mengetik di ruangan penempatannya; label nama dan
-balon chat di atas kepalanya menunjukkan tugas, status, dan
-kebutuhannya, bergilir mengikuti status tugas dan pemakaian AI di
-room (🟢 Bekerja = baru dipakai menjawab dalam 10 menit terakhir,
-🟡 Siaga tetap bisa ditag). Satu AI bisa merangkap 2 divisi/ruangan
-sekaligus: tampil di kedua ruangan dengan penanda 🔀 merangkap.
-Klik karakter atau ruangan untuk info lengkap, daftar tugas, dan
-tombol men-tag AI itu di room Diskusi Bersama Admin. AI aktif yang
-belum ditempatkan tampil di lobi; AI nonaktif tidak tampil.
+Menu **🏢 Kantor AI 3D** di layar awal membuka halaman `/kantor`
+sebagai dasbor gelap: panel kiri **Tim Agent** berisi AI agent aktif
+dengan peran/jabatan, divisi, dan status Bekerja/Siaga/Rehat (klik
+agent menyorot karakternya di kantor dan membuka info + tugasnya),
+tengah lantai kantor isometrik besar orisinal (CSS ringan, tanpa
+Three.js/WebGL agar andal di HP; seret untuk memutar, tombol zoom)
+dengan ruangan-ruangan divisi bersekat dinding rendah, karpet warna
+divisi, meja komputer, ruang rapat ber-meja panjang, rak buku, papan
+tulis, sofa, tanaman, dan sekat kaca. AI agent duduk bekerja dengan
+animasi mengetik; label nama dan balon chat di atas kepalanya
+menunjukkan tugas, status, dan kebutuhannya. Kanan atas statistik
+kantor dari data nyata: tugas selesai hari ini (dari waktu tugas
+ditandai selesai), agent bekerja, agent siaga/rehat, dan aktivitas
+terakhir (pemakaian AI, pesan diskusi, atau tugas selesai). Status
+Bekerja = AI baru menjawab dalam 10 menit terakhir atau punya tugas
+sedang dikerjakan; Siaga = ada tugas antre/menunggu; Rehat =
+selebihnya. Satu AI bisa merangkap 2 divisi/ruangan sekaligus.
+AI aktif yang belum ditempatkan tampil di lobi; AI nonaktif tidak
+tampil.
 
-**Kantor pelayanan**: pengguna menulis permintaan di panel
-🛎️ Kantor Pelayanan; permintaan masuk ke lobi dulu (disambut AI
-utama), diklasifikasi dengan kata kunci aturan admin, diteruskan ke
-divisi terkait, lalu ditangani AI agent yang bertugas di divisi itu
-(termasuk yang merangkap) lewat jalur `/api/ai` yang sama, dengan
-balon chat menunjukkan tahapnya: lobi menerima, diteruskan ke
-divisi, divisi mengerjakan, selesai. Bila divisi tujuan belum punya
-AI bertugas, petugas lobi yang menangani; bila belum ada AI aktif
-sama sekali, kantor jujur bilang belum bisa menangani.
+**Diskusi via chat room**: panel Diskusi Kantor AI memakai room chat
+biasa berkode `KANTOR-AI` yang dibuat otomatis. Pesannya sama persis
+dengan room chat utama (tabel `cs_room_messages`), bukan salinan
+terpisah, dan room itu juga bisa dibuka dari chat utama. Tag
+`@muse`/`@ai`/`@username` di panel diskusi memanggil AI agent itu
+lewat jalur `/api/ai` yang sama; jawabannya masuk sebagai pesan room.
+
+**Meeting**: panel Meeting memulai meeting dengan topik dan peserta
+AI pilihan (peserta + topik bawaan diatur admin). Peserta berkumpul
+di ruangan bernama mengandung "rapat"/"meeting" dengan balon chat
+meeting, menanggapi topik bergiliran lewat `/api/ai`, dan diskusinya
+berjalan di room Diskusi Kantor AI sehingga pengguna bisa ikut
+menimpali dan men-tag peserta. Tombol "Buat & simpan kesimpulan"
+meminta AI notulis menyusun kesimpulan dari transkrip; kesimpulan
+diposting ke room diskusi, disimpan ke tabel
+`cs_office_meeting_notes` (bila SQL migrasi sudah dijalankan) dan
+salinan lokal browser, dan bisa diunduh sebagai TXT.
+
+**Kantor pelayanan**: panel 🛎️ Kantor Pelayanan tetap ada; permintaan
+masuk ke lobi dulu (disambut AI utama), diklasifikasi dengan kata
+kunci aturan admin, diteruskan ke divisi terkait, lalu ditangani AI
+agent divisi itu (termasuk yang merangkap), dengan balon chat
+menunjukkan tahapnya sampai selesai.
 
 Admin mengatur semuanya dari `/admin` bagian **Kantor 3D**: judul,
-divisi (nama, ikon, warna, tambah/hapus), gedung (tambah/hapus,
-jumlah lantai), ruangan (nama, lantai, divisi, tambah/hapus),
-penempatan tiap AI agent ke ruangan utama plus ruangan kedua
-(merangkap) dan jabatannya, tugas tiap AI (judul, deskripsi, status
-antre/dikerjakan/menunggu/selesai, kebutuhan, tombol Selesaikan),
-dan aturan pengarahan pelayanan (nama layanan, divisi tujuan, kata
-kunci). Tata letak, tugas, dan aturan tersimpan sebagai satu dokumen
-JSON di Supabase tabel `cs_office` lewat RPC sesi admin dan berubah
-realtime di halaman kantor. Publik hanya bisa membaca. Jalankan
-`supabase/update-2026-12-17-kantor-tugas.sql` sekali di SQL Editor
-(aman diulang, tidak menghapus data dan tidak menimpa pengaturan
-admin); sebelum itu halaman kantor menampilkan tata letak bawaan.
-Kode kantor dimuat dinamis hanya saat `/kantor` dibuka, halaman
-utama tetap ringan.
+divisi, gedung, ruangan, penempatan AI (utama + merangkap) dan
+jabatannya, tugas tiap AI, peserta + topik meeting bawaan, dan
+aturan pengarahan pelayanan. Tersimpan sebagai satu dokumen JSON di
+Supabase tabel `cs_office` lewat RPC sesi admin, berubah realtime.
+Publik hanya bisa membaca tata letak; catatan meeting publik bisa
+membaca dan menambah, tidak bisa mengubah/menghapus. Jalankan
+`supabase/update-2026-12-17-kantor-dasbor.sql` sekali di SQL Editor
+(aman diulang, tidak menghapus data, tidak menimpa pengaturan admin;
+isinya kumulatif untuk kantor termasuk tabel catatan meeting dan
+room KANTOR-AI). Tanpa SQL itu kantor tetap tampil dengan tata letak
+bawaan, diskusi tetap jalan (room dibuat aplikasi), dan kesimpulan
+meeting tersimpan di room + browser. Kode kantor dimuat dinamis
+hanya saat `/kantor` dibuka, halaman utama tetap ringan. Di HP panel
+tim menjadi daftar geser horizontal dan panel kanan pindah ke bawah.
 
 Batas jujur: ini 3D isometrik gaya rumah boneka yang bisa diputar
-terbatas, bukan dunia 3D bebas; karakter dan perabot adalah figur
-CSS beranimasi orisinal, bukan model 3D; klasifikasi pelayanan
-berdasarkan kata kunci aturan admin, bukan pemahaman bahasa penuh;
-status Bekerja berdasarkan pemakaian terakhir menjawab, bukan
-proses latar yang berjalan terus.
+terbatas, bukan dunia 3D bebas; karakter dan perabot figur CSS
+beranimasi orisinal, bukan model 3D dan bukan aset gambar referensi;
+meeting berjalan di browser yang memulainya (peserta AI menanggapi
+bergiliran lewat API, bukan proses latar terus-menerus), pengguna
+lain melihat diskusi dan kesimpulannya di room KANTOR-AI; klasifikasi
+pelayanan berdasarkan kata kunci aturan admin; statistik tugas
+selesai hari ini hanya menghitung tugas yang ditandai selesai
+setelah fitur ini (tugas selesai lama tanpa cap waktu tidak dihitung).
 
 ## Rencana bot musik YouTube
 
@@ -394,12 +415,12 @@ app/
   room/page.tsx          Route lama /room, komponen yang sama
   components/RoomChat.tsx  UI + logika chat room dan pemanggilan AI
   kantor/page.tsx        Route /kantor, memuat kantor 3D secara dinamis
-  components/Office3D.tsx  Gedung kantor 3D + karakter AI agent
+  components/Office3D.tsx  Dasbor Kantor AI 3D: tim agent, lantai isometrik, statistik, diskusi, meeting
   admin/page.tsx         Halaman admin: aturan, tabel pesan/foto, AI Supabase
   admin/OfficeAdmin.tsx  Editor gedung/divisi/ruangan/penempatan AI
   api/ai/route.ts        Route server AI agent (cadangan env AI_API_KEY)
 lib/
-  office.ts              Tata letak Kantor 3D, divisi, penempatan/merangkap AI, tugas, pengarahan pelayanan
+  office.ts              Tata letak Kantor 3D, divisi, penempatan/merangkap AI, tugas, status, meeting, pengarahan pelayanan
   supabase.ts            Klien Supabase opsional + deteksi konfigurasi
   ai-config.ts           Multi akun AI + statistik token localStorage
   profile.ts             Profil username/foto + deteksi negara

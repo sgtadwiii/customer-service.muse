@@ -1377,3 +1377,56 @@ $$;
 -- Muat ulang cache skema PostgREST agar tabel/fungsi baru
 -- langsung dikenali API (tanpa ini RPC bisa PGRST202).
 notify pgrst, 'reload schema';
+
+-- ============================================================
+-- Kantor AI 3D dasbor: bawaan meeting, catatan meeting, dan room
+-- diskusi kantor KANTOR-AI (lihat update-2026-12-17-kantor-dasbor.sql).
+-- ============================================================
+update public.cs_office
+set layout = layout || jsonb_build_object(
+      'meeting',
+      coalesce(layout->'meeting', '{"topic": "", "participantUsernames": []}'::jsonb)),
+  updated_at = now()
+where key = 'global'
+  and layout->'meeting' is null;
+
+create table if not exists public.cs_office_meeting_notes (
+  id uuid primary key default gen_random_uuid(),
+  topic text not null default '',
+  conclusion text not null default '',
+  participants text[] not null default '{}',
+  created_at timestamptz not null default now()
+);
+alter table public.cs_office_meeting_notes enable row level security;
+
+drop policy if exists "meeting notes read" on public.cs_office_meeting_notes;
+create policy "meeting notes read" on public.cs_office_meeting_notes
+  for select to anon, authenticated using (true);
+drop policy if exists "meeting notes insert" on public.cs_office_meeting_notes;
+create policy "meeting notes insert" on public.cs_office_meeting_notes
+  for insert to anon, authenticated with check (
+    char_length(topic) <= 200 and char_length(conclusion) <= 8000
+  );
+
+grant usage on schema public to anon, authenticated;
+grant select, insert on public.cs_office_meeting_notes to anon, authenticated;
+revoke update, delete on public.cs_office_meeting_notes from anon, authenticated;
+grant select, insert, update, delete on public.cs_office_meeting_notes to service_role;
+
+insert into public.cs_rooms (code, name)
+values ('KANTOR-AI', 'Diskusi Kantor AI')
+on conflict (code) do nothing;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public'
+      and tablename = 'cs_office_meeting_notes'
+  ) then
+    alter publication supabase_realtime add table public.cs_office_meeting_notes;
+  end if;
+end
+$$;
+
+notify pgrst, 'reload schema';
